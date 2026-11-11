@@ -1,0 +1,145 @@
+"""Acceptance of one candidate design: cost model, ordered gates, reject reasons and proof policy."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+logger = logging.getLogger("axfpga.acceptance")
+
+DSP_LC_WEIGHT = 20
+GATES = ("savings", "control", "quality", "held-out", "proof")
+PASSED, ACCEPTED, REJECTED = "passed checks", "accepted", "rejected"
+
+
+def cost(res: Dict[str, Any]) -> int:
+    """Logic Cells plus weighted DSP blocks."""
+    return int(res["estimated_lcs"]) + DSP_LC_WEIGHT * int(res["dsps"])
+
+
+def saves(res: Dict[str, Any], exact: Dict[str, Any]) -> bool:
+    """Lower cost, or fewer LUTs at no more Logic Cells; never with more DSP blocks."""
+    if res["dsps"] > exact["dsps"]:
+        return False
+    return cost(res) < cost(exact) or (res["estimated_lcs"] <= exact["estimated_lcs"]
+                                       and res["total_luts"] < exact["total_luts"])
+
+
+def no_savings_reason(res: Dict[str, Any], exact: Dict[str, Any]) -> str:
+    if res["dsps"] > exact["dsps"]:
+        return f"uses more DSP blocks than the exact design (DSP {exact['dsps']}->{res['dsps']})"
+    dsp = f", DSP {exact['dsps']}->{res['dsps']}" if exact["dsps"] or res["dsps"] else ""
+    return (f"no top-level savings (LC {exact['estimated_lcs']}->{res['estimated_lcs']}, "
+            f"LUT {exact['total_luts']}->{res['total_luts']}){dsp}")
+
+
+@dataclass
+class Measurement:
+    """Errors and application metric of a design on one stimulus stream."""
+    errs: Dict[str, float]
+    app: Dict[str, Any]
+    violations: List[str]
+    quality: List[Dict[str, Any]]
+    outputs: Any = None
+
+
+@dataclass
+class Tools:
+    """The synthesis, simulation and proof steps the gates call."""
+    synth: Callable[[Path, Path, Path], Dict[str, Any]]                      # (top, mapped .v, mapped .json) -> resources
+    control_ok: Callable[[Path], bool]                                       # precise outputs intact in simulation
+    measure: Callable[[Path, str], Measurement]                              # application stream
+    heldout: Optional[Callable[[Path, Any, str], Tuple[Optional[Dict[str, Any]], Optional[str]]]] = None
+    prove: Optional[Callable[[Path, Optional[Path]], Tuple[str, str]]] = None  # (top, cone) -> (control, WCE) status
+
+
+@dataclass
+class Attempt:
+    """One candidate design taken through the gates."""
+    candidate: str
+    variant: str
+    top_v: Path
+    map_v: Path
+    map_j: Path
+    cone_v: Optional[Path] = None
+    outcome: str = REJECTED
+    gate: Optional[str] = None
+    reason: Optional[str] = None
+    res: Optional[Dict[str, Any]] = None
+    savings_ok: Optional[bool] = None
+    err_ok: Optional[bool] = None
+    measured: Optional[Measurement] = None
+    heldout: Optional[Dict[str, Any]] = None
+    heldout_reason: Optional[str] = None
+    formal_control: Optional[str] = None
+    formal_wce: Optional[str] = None
+    info: Dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def cost(self) -> Optional[int]:
+        return None if self.res is None else cost(self.res)
+
+    def reject(self, gate: str, reason: str) -> "Attempt":
+        self.outcome, self.gate, self.reason = REJECTED, gate, reason
+        logger.info("  %s [%s]: rejected: %s", self.candidate, self.variant, reason)
+        return self
+
+    def export(self) -> Dict[str, Any]:
+        """JSON record of the attempt."""
+        rec: Dict[str, Any] = {"candidate": self.candidate, "variant": self.variant, "outcome": self.outcome}
+        if self.outcome == REJECTED:
+            rec.update(gate=self.gate, reason=self.reason)
+        if self.res is not None:
+            rec.update(lcs=self.res["estimated_lcs"], luts=self.res["total_luts"], savings_ok=self.savings_ok)
+        rec["err_ok"] = self.err_ok
+        if self.measured is not None:
+            e = self.measured.errs
+            rec.update(wce=e["wce"], med=e["med"], mred_pct=e["mred"] * 100.0, app_value=self.measured.app["value"])
+        if self.formal_control is not None:
+            rec.update(formal_control=self.formal_control, formal_wce=self.formal_wce)
+        rec.update(self.info)
+        return rec
+
+
+class Acceptance:
+    """Decides whether a candidate design may replace the exact one."""
+
+    def __init__(self, exact_res: Dict[str, Any], tools: Tools):
+        self.exact_res, self.tools = exact_res, tools
+
+    def check(self, top_v: Path, label: str, variant: str, work: Path, key: str,
+              cone_v: Optional[Path] = None, info: Optional[Dict[str, Any]] = None) -> Attempt:
+        """Savings, control integrity, quality constraints and the held-out stream, in that order."""
+        a = Attempt(label, variant, Path(top_v), Path(work) / "approx_mapped.v", Path(work) / "approx_mapped.json",
+                    cone_v, info=dict(info or {}))
+        a.res = self.tools.synth(a.top_v, a.map_v, a.map_j)
+        a.savings_ok = saves(a.res, self.exact_res)
+        if not a.savings_ok:
+            return a.reject("savings", no_savings_reason(a.res, self.exact_res))
+        control = self.tools.control_ok(a.top_v)
+        a.measured = self.tools.measure(a.top_v, key)
+        fails = ([] if control else ["control outputs corrupted"]) + list(a.measured.violations)
+        a.err_ok = not fails
+        if fails:
+            a.measured.outputs = None
+            return a.reject("quality" if control else "control", "; ".join(fails))
+        if self.tools.heldout is not None:
+            a.heldout, a.heldout_reason = self.tools.heldout(a.top_v, a.measured.outputs, key)
+            viol = list((a.heldout or {}).get("violations") or [])
+            if viol:
+                return a.reject("held-out", "held-out stream: " + "; ".join(viol))
+        a.outcome = PASSED
+        return a
+
+    def prove(self, a: Attempt) -> Attempt:
+        """Formal proofs of an attempt that passed the checks: a falsified proof rejects, a timeout does not."""
+        if self.tools.prove is None:
+            a.formal_control = a.formal_wce = "N/A (no proof configured)"
+        else:
+            a.formal_control, a.formal_wce = self.tools.prove(a.top_v, a.cone_v)
+        if "FALSIFIED" in (a.formal_control, a.formal_wce):
+            return a.reject("proof", f"formal control={a.formal_control}, WCE={a.formal_wce}")
+        a.outcome = ACCEPTED
+        return a

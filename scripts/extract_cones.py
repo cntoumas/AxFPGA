@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 
 def extract(bench: dict, out: Path) -> dict:
+    from axfpga.config import RunConfig
     from axfpga.cone_extractor import ConeExtractor
     from axfpga.pipeline import DesignSpec, _patched_files, annotate_verilog
 
@@ -39,7 +40,7 @@ def extract(bench: dict, out: Path) -> dict:
                                      relax_wire=b["relax_wire"], precise_signals=b["precise_signals"], bound=b["bound"],
                                      metric=b["metric"], attrs=b["quality_attrs"], clock=b["clock"], reset=b["reset"],
                                      reset_active_low=b["reset_active_low"])
-    through = bool(spec.through_registers and os.environ.get("AXFPGA_THROUGH_REGISTERS") != "0")
+    through = bool(spec.through_registers and RunConfig.from_env().through_registers)
     meta = ConeExtractor(annotated, top_module=spec.top, through_registers=through).extract_safe_cone(
         submod_tag=f"{spec.top}_axc_cone_0", out_submod_path=work / "extracted_cone.v",
         out_top_path=work / "top_shell.v", out_meta_path=work / "cone_meta.json")

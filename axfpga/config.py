@@ -1,12 +1,13 @@
-"""Central configuration: tool locations and external data paths."""
+"""Central configuration: tool locations, external data paths and run settings."""
 
 from __future__ import annotations
 
 import importlib.util
 import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
-from typing import List
+from typing import Any, Dict, List, Optional, Tuple
 
 
 def _pyosys_dir() -> Path:
@@ -47,3 +48,44 @@ def axbench_root() -> Path:
 def vivado_bin() -> str:
     """Vivado executable, used only for validation."""
     return os.environ.get("AXFPGA_VIVADO", "vivado")
+
+
+GOALS = ("area", "power", "timing")
+
+
+@dataclass(frozen=True)
+class RunConfig:
+    """Settings of one run, built once at the entry point and passed down."""
+    goal: str = "area"                        # corner of the front that is selected
+    algorithm: str = "OriginalTS"
+    budget_fe: int = 300                      # evaluations per search
+    budget_s: float = 900.0                   # seconds per search
+    seed: int = 1
+    techniques: Optional[Tuple[str, ...]] = None   # None: every technique
+    through_registers: bool = False           # also approximate arithmetic behind internal registers
+    jobs: int = 1                             # parallel evaluations
+    cone_variants: Tuple[str, ...] = ("raw", "remapped")
+    tries: int = 5                            # designs checked on the whole design before the exact one is kept
+    formal_timeout_s: int = 120
+
+    def __post_init__(self) -> None:
+        if self.goal not in GOALS:
+            raise ValueError(f"goal {self.goal!r}: expected one of {', '.join(GOALS)}")
+
+    @classmethod
+    def from_env(cls, **overrides: Any) -> "RunConfig":
+        """Defaults, then AXFPGA_* environment variables, then explicit arguments (None means not given)."""
+        env = os.environ
+        kw: Dict[str, Any] = {}
+        for name, var, conv in (("goal", "AXFPGA_GOAL", str), ("algorithm", "AXFPGA_ALGORITHM", str),
+                                ("budget_fe", "AXFPGA_BUDGET_FE", int), ("budget_s", "AXFPGA_BUDGET_S", float),
+                                ("seed", "AXFPGA_SEED", int), ("jobs", "AXFPGA_JOBS", int)):
+            if env.get(var, "").strip():
+                kw[name] = conv(env[var].strip())
+        techs = tuple(t.strip() for t in env.get("AXFPGA_TECHNIQUES", "").split(",") if t.strip())
+        if techs:
+            kw["techniques"] = techs
+        if env.get("AXFPGA_THROUGH_REGISTERS", "").strip():
+            kw["through_registers"] = env["AXFPGA_THROUGH_REGISTERS"].strip() not in ("0", "false", "no", "off")
+        kw.update({k: v for k, v in overrides.items() if v is not None})
+        return cls(**kw)

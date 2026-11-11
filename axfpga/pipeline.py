@@ -6,7 +6,6 @@ import dataclasses
 import json
 import logging
 import math
-import os
 import re
 import shutil
 import subprocess
@@ -14,20 +13,21 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from pyosys import libyosys as ys
 from axfpga.activity_power import estimate_dynamic_power, run_vector_sim
 from axfpga.cone_extractor import ConeExtractor
 from axfpga.certification import certification_record
 from axfpga import cache
-from axfpga.config import yosys_cmd
+from axfpga.acceptance import ACCEPTED, PASSED, Acceptance, Attempt, Measurement, Tools, cost
+from axfpga.config import RunConfig, yosys_cmd
 from axfpga.estimator import FpgaEstimator
 from axfpga.explore.design import DesignEvaluator
-from axfpga.explore.evaluate import DSP_LC_WEIGHT, LOWER_METRICS, ConeEvaluator, error_metrics, remap
-from axfpga.explore.stage import algorithm_from_env, cone_techniques, explore, techniques_from_env
+from axfpga.explore.evaluate import LOWER_METRICS, ConeEvaluator, error_metrics, remap
+from axfpga.explore.stage import cone_techniques, explore
 from axfpga.explore.techniques import PpgDesignTechnique, RegTechnique
-from axfpga.parallel import Cancelled, yosys_serialized
+from axfpga.parallel import yosys_serialized
 from axfpga.ppg_pruner import PpgPruner
 from axfpga.ports import resolve_clock_reset
 from axfpga.quality import QualitySpec, make_evaluator, power_cap
@@ -76,8 +76,8 @@ class DesignSpec:
     clock: Optional[str] = None             # explicit clock / reset ports (axc_clock / axc_reset attributes win)
     reset: Optional[str] = None
     reset_active_low: Optional[bool] = None
-    through_registers: bool = True    # also relax and approximate the arithmetic behind internal registers;
-                              # the environment variable AXFPGA_THROUGH_REGISTERS=0 turns it off for a whole run
+    through_registers: bool = True    # arithmetic behind internal registers may be approximated when the run
+                              # asks for it (RunConfig.through_registers)
     annotated: bool = False   # sources already carry (* axc_relax *) / (* axc_precise *); do not insert attributes.
                               # bound/metric then override the attribute values in the Cone metadata.
 
@@ -271,24 +271,26 @@ def _reintegrate(bench: Dict[str, Any], bench_work: Path, shell_v: Path, cone_v:
     shell_top_only.unlink(missing_ok=True)
 
 
-def _formal_control(exact_top_v: Path, approx_top_v: Path, meta_json: Optional[Path]) -> str:
+def _formal_control(exact_top_v: Path, approx_top_v: Path, meta_json: Optional[Path],
+                    timeout: int = FORMAL_TIMEOUT_S) -> str:
     try:
         return FormalControlVerifier(exact_vlog=exact_top_v, approx_vlog=approx_top_v, meta_json=meta_json,
-                                     timeout=FORMAL_TIMEOUT_S).verify().get("status", "ERROR")
+                                     timeout=timeout).verify().get("status", "ERROR")
     except Exception as exc:
         logger.warning("Formal control check error: %s", exc)
         return "ERROR"
 
 
 def _formal_checks(exact_top_v: Path, approx_top_v: Path, cone_v: Path, approx_cone_v: Path,
-                   meta_json: Optional[Path], top_mod: str, check_wce: bool = True) -> Tuple[str, str]:
+                   meta_json: Optional[Path], top_mod: str, check_wce: bool = True,
+                   timeout: int = FORMAL_TIMEOUT_S) -> Tuple[str, str]:
     """Yosys SAT: control-output equivalence of the tops, WCE bound of the cones."""
-    ctrl = _formal_control(exact_top_v, approx_top_v, meta_json)
+    ctrl = _formal_control(exact_top_v, approx_top_v, meta_json, timeout)
     if not check_wce:
         return ctrl, "N/A (metric is not a worst-case bound)"
     try:
         wce = FormalWceVerifier(exact_cone_vlog=cone_v, approx_cone_vlog=approx_cone_v, meta_json=meta_json,
-                                timeout=FORMAL_TIMEOUT_S, signed_outputs="sub" in top_mod.lower()).verify().get("status", "ERROR")
+                                timeout=timeout, signed_outputs="sub" in top_mod.lower()).verify().get("status", "ERROR")
     except Exception as exc:
         logger.warning("Formal WCE check error: %s", exc)
         wce = "ERROR"
@@ -319,45 +321,74 @@ def _pct_saved(a: float, b: float) -> float:
     return round((a - b) / a * 100.0, 2) if a else 0.0
 
 
-def run_design(spec: Union[DesignSpec, Dict[str, Any]], estimator: FpgaEstimator, inner_jobs: int = 1, *,
-               work_dir: Union[str, Path], evaluator: Any, cone_variants: Sequence[str] = CONE_VARIANTS,
-               cone_estimator: Optional[FpgaEstimator] = None) -> Dict[str, Any]:
-    """Explore, check and report one design."""
-    if not isinstance(spec, DesignSpec):
-        spec = DesignSpec.from_dict(spec)
-    variants = tuple(cone_variants)
+@dataclass
+class Prepared:
+    """One design ready for exploration: sources, Cone, stimulus and exact reference."""
+    spec: DesignSpec
+    bench: Dict[str, Any]
+    work: Path
+    app_dir: Path
+    part: str
+    exact_top_v: Path
+    exact_map_v: Path
+    exact_map_j: Path
+    exact_res: Dict[str, Any]
+    annotated_files: List[Path]
+    cone_v: Path
+    shell_v: Path
+    cone_meta: Optional[Path]
+    meta: Dict[str, Any]
+    has_cone: bool
+    through: Optional[Dict[str, Any]]
+    ports: Dict[str, Any]
+    evaluator: Any
+    quality: QualitySpec
+    vectors: List[Dict[str, int]]
+    ctx: Dict[str, Any]
+    sim_kw: Dict[str, Any]
+    skip: int
+    exact_sim: Dict[str, Any]
+
+    @property
+    def top(self) -> str:
+        return self.spec.top
+
+    @property
+    def exact_cone(self) -> Path:
+        """Exact Cone as the search evaluates it, else the extracted Cone."""
+        p = self.work / "explore" / "main" / "cone" / "exact_cone_clean.v"
+        return p if p.exists() else self.cone_v
+
+
+def _prepare(spec: DesignSpec, estimator: FpgaEstimator, cfg: RunConfig, work_dir: Union[str, Path],
+             evaluator: Any) -> Prepared:
+    """Synthesize the exact design, extract the Cone, build the stimulus and the exact reference outputs."""
     bench = dataclasses.asdict(spec)
-    bench["files"] = list(spec.files)
-    bench_id = spec.id
     top_mod = spec.top
     part = FPGA_PARTS.get(getattr(estimator, "device", FPGA_DEVICE), FPGA_PART)
     logger.info("=" * 80)
-    logger.info("Design: %s (%s) on %s | inner jobs: %d", spec.name, bench_id, part, inner_jobs)
+    logger.info("Design: %s (%s) on %s | jobs: %d", spec.name, spec.id, part, cfg.jobs)
     logger.info("=" * 80)
 
-    bench_work = Path(work_dir)
-    if bench_work.exists():
-        shutil.rmtree(bench_work)
-    bench_work.mkdir(parents=True, exist_ok=True)
-    bench = dict(bench, files=_patched_files(spec, bench_work))
+    work = Path(work_dir)
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True, exist_ok=True)
+    bench["files"] = _patched_files(spec, work)
 
-    exact_top_v = bench_work / "exact_baseline_top.v"
+    exact_top_v = work / "exact_baseline_top.v"
     exact_top_v.write_text("\n".join(f.read_text(encoding="utf-8", errors="ignore") for f in bench["files"]), encoding="utf-8")
-
     ports = _top_ports(bench["files"], top_mod, bench["clock"], bench["reset"], bench["reset_active_low"])
-    app_dir = bench_work / "app"
+    app_dir = work / "app"
     app_dir.mkdir(parents=True, exist_ok=True)
 
-    logger.info("[Stage 1] Yosys synth_xilinx of exact baseline...")
-    exact_map_v, exact_map_j = bench_work / "exact_mapped.v", bench_work / "exact_mapped.json"
-
-    pre = ThreadPoolExecutor(max_workers=2 if inner_jobs > 1 else 1)
-    f_synth = pre.submit(estimator.evaluate_netlist, exact_top_v, top_module=top_mod, work_dir=bench_work,
+    logger.info("[Prepare] synthesis of the exact design, Cone extraction")
+    exact_map_v, exact_map_j = work / "exact_mapped.v", work / "exact_mapped.json"
+    pre = ThreadPoolExecutor(max_workers=2 if cfg.jobs > 1 else 1)
+    f_synth = pre.submit(estimator.evaluate_netlist, exact_top_v, top_module=top_mod, work_dir=work,
                          out_mapped_vlog=exact_map_v, out_mapped_json=exact_map_j)
 
-    # Stage 2: Attribute Annotation & Safe Cone Extraction
-    logger.info("[Stage 2] Annotating Verilog attributes and extracting safe combinational cone...")
-    annotated_dir = bench_work / "annotated_rtl"
+    annotated_dir = work / "annotated_rtl"
     if bench["annotated"]:
         annotated_dir.mkdir(parents=True, exist_ok=True)
         annotated_files = []
@@ -366,268 +397,166 @@ def run_design(spec: Union[DesignSpec, Dict[str, Any]], estimator: FpgaEstimator
             annotated_files.append(annotated_dir / f.name)
     else:
         annotated_files = annotate_verilog(
-            input_files=bench["files"],
-            output_dir=annotated_dir,
-            top_module=top_mod,
-            relax_wire=bench["relax_wire"],
-            precise_signals=bench["precise_signals"],
-            bound=bench["bound"],
-            metric=bench["metric"],
-            attrs=bench["quality_attrs"],
-            clock=bench["clock"], reset=bench["reset"], reset_active_low=bench["reset_active_low"],
-        )
+            input_files=bench["files"], output_dir=annotated_dir, top_module=top_mod, relax_wire=bench["relax_wire"],
+            precise_signals=bench["precise_signals"], bound=bench["bound"], metric=bench["metric"],
+            attrs=bench["quality_attrs"], clock=bench["clock"], reset=bench["reset"],
+            reset_active_low=bench["reset_active_low"])
 
-    cone_v = bench_work / "extracted_cone.v"
-    shell_v = bench_work / "top_shell.v"
-    meta_json = bench_work / "cone_meta.json"
-
-    through = bool(spec.through_registers and os.environ.get("AXFPGA_THROUGH_REGISTERS") != "0")
-    extractor = ConeExtractor(annotated_files, top_module=top_mod, through_registers=through)
-    meta = extractor.extract_safe_cone(
-        submod_tag=f"{top_mod}_axc_cone_0",
-        out_submod_path=cone_v,
-        out_top_path=shell_v,
-        out_meta_path=meta_json,
-    )
+    cone_v, shell_v, meta_json = work / "extracted_cone.v", work / "top_shell.v", work / "cone_meta.json"
+    through = bool(spec.through_registers and cfg.through_registers)
+    meta = ConeExtractor(annotated_files, top_module=top_mod, through_registers=through).extract_safe_cone(
+        submod_tag=f"{top_mod}_axc_cone_0", out_submod_path=cone_v, out_top_path=shell_v, out_meta_path=meta_json)
     logger.info("Cone extraction status: %s | Safe cells: %d", meta.get("status"), len(meta.get("safe_cells", [])))
     if bench["annotated"] and meta.get("relaxed_signals"):
         for sig in meta["relaxed_signals"]:      # the spec (attribute or --bound) is the single source of the budget
             sig["bound"] = bench["bound"]
         meta_json.write_text(json.dumps(meta, indent=2), encoding="utf-8")
-
-    approx_cone_v = bench_work / "champion_approx_cone.v"
-    final_approx_top_v = bench_work / "final_approx_top.v"
-    approx_map_v, approx_map_j = bench_work / "approx_mapped.v", bench_work / "approx_mapped.json"
-    has_safe_cone = cone_v.exists() and len(meta.get("safe_cells", [])) > 0 and meta.get("status") not in ("NO_RELAX_SIGNALS", "TAINTED_EMPTY_SAFE_SET")
-    cone_meta = meta_json if meta_json.exists() else None
+    has_cone = (cone_v.exists() and len(meta.get("safe_cells", [])) > 0
+                and meta.get("status") not in ("NO_RELAX_SIGNALS", "TAINTED_EMPTY_SAFE_SET"))
+    if not has_cone:
+        logger.warning("No safe cells extracted for %s (status: %s)", top_mod, meta.get("status"))
 
     ports = _with_meta_ports(ports, meta, bench["clock"], bench["reset"], bench["reset_active_low"])
     if evaluator is None:
         evaluator = _quality_evaluator(spec, bench, meta, ports)
     quality = _resolve_quality(evaluator, bench)
-    vectors, ctx = evaluator.build_stimulus(bench_id)
+    vectors, ctx = evaluator.build_stimulus(spec.id)
     sim_kw = dict(top=top_mod, inputs=ports["inputs"], outputs=ports["outputs"], work_dir=app_dir,
                   clk=ports["clk"], rst=ports["rst"], rst_active_low=ports["rst_active_low"])
-    skip = 16 if ports["clk"] else 0
 
     def exact_reference() -> Dict[str, Any]:
         norm = _normalize_rtl(exact_top_v, top_mod, app_dir / "exact_norm.v")
         return run_vector_sim([norm], vectors=vectors, tag="app_exact", **sim_kw)
 
-    f_sim = pre.submit(exact_reference) if inner_jobs > 1 else None
+    f_sim = pre.submit(exact_reference) if cfg.jobs > 1 else None
     exact_res = f_synth.result()
     exact_sim = f_sim.result() if f_sim else exact_reference()
     pre.shutdown()
     logger.info("Exact: LUT=%d FF=%d DSP=%d BRAM=%d CARRY4=%d LC=%d", exact_res["total_luts"], exact_res["ffs"],
                 exact_res["dsps"], exact_res["brams"], exact_res["carry4"], exact_res["estimated_lcs"])
+    return Prepared(spec=spec, bench=bench, work=work, app_dir=app_dir, part=part, exact_top_v=exact_top_v,
+                    exact_map_v=exact_map_v, exact_map_j=exact_map_j, exact_res=exact_res,
+                    annotated_files=annotated_files, cone_v=cone_v, shell_v=shell_v,
+                    cone_meta=meta_json if meta_json.exists() else None, meta=meta, has_cone=has_cone,
+                    through=meta.get("through_registers") if through else None, ports=ports, evaluator=evaluator,
+                    quality=quality, vectors=vectors, ctx=ctx, sim_kw=sim_kw, skip=16 if ports["clk"] else 0,
+                    exact_sim=exact_sim)
 
-    attempts: List[Dict[str, Any]] = []
-    accepted: Optional[Dict[str, Any]] = None
-    fallback_reason: Optional[str] = None
 
-    def assess(top_v: Path, label: str, variant: str, map_v: Path, map_j: Path, need_savings_first: bool,
-               cancel: threading.Event, key: str) -> Dict[str, Any]:
-        """Synthesize + check one candidate design. Errors are measured on the application stream,"""
-        rec: Dict[str, Any] = {"candidate": label, "variant": variant}
-
-        def checkpoint() -> None:
-            if cancel.is_set():
-                raise Cancelled(label)
-
-        def synth() -> Dict[str, Any]:
-            return estimator.evaluate_netlist(top_v, top_module=top_mod, work_dir=bench_work,
-                                              out_mapped_vlog=map_v, out_mapped_json=map_j)
-
-        def miter_check() -> Dict[str, Any]:
-            return MiterVerifier(exact_vlog=exact_top_v, approx_vlog=top_v, meta_json=cone_meta,
-                                 num_cycles=1000, enable_formal=False, sim_timeout=SIM_TIMEOUT_S).verify()
-
-        def app_sim() -> Dict[str, Any]:
-            norm = _normalize_rtl(top_v, top_mod, app_dir / f"approx_norm_{key}.v")
-            return run_vector_sim([norm], vectors=vectors, tag=f"app_approx_{key}", **sim_kw)
-
-        checkpoint()
-        if need_savings_first:
-            # A candidate without savings is dropped before the expensive checks: run them in sequence.
-            a_res = synth()
-            if a_res["dsps"] > exact_res["dsps"]:
-                # More DSP blocks than the exact design is never a saving (a pre-mapped DSP cone in a -nodsp run).
-                rec.update(lcs=a_res["estimated_lcs"], luts=a_res["total_luts"], _res=a_res, savings_ok=False)
-                reason = f"uses more DSP blocks than the exact design (DSP {exact_res['dsps']}->{a_res['dsps']})"
-                rec.update(outcome="rejected", reason=reason, err_ok=None)
-                logger.info("  %s [%s]: rejected: %s", label, variant, reason)
-                return rec
-            savings_ok = (a_res["estimated_lcs"] + DSP_LC_WEIGHT * a_res["dsps"]
-                          < exact_res["estimated_lcs"] + DSP_LC_WEIGHT * exact_res["dsps"]
-                          or (a_res["estimated_lcs"] <= exact_res["estimated_lcs"] and a_res["total_luts"] < exact_res["total_luts"]
-                              and a_res["dsps"] <= exact_res["dsps"]))
-            if not savings_ok:
-                rec.update(lcs=a_res["estimated_lcs"], luts=a_res["total_luts"], _res=a_res, savings_ok=False)
-                no_sav = (f"no top-level savings (LC {exact_res['estimated_lcs']}->{a_res['estimated_lcs']}, "
-                          f"LUT {exact_res['total_luts']}->{a_res['total_luts']})"
-                          + (f", DSP {exact_res['dsps']}->{a_res['dsps']}" if exact_res["dsps"] or a_res["dsps"] else ""))
-                rec.update(outcome="rejected", reason=no_sav, err_ok=None)
-                logger.info("  %s [%s]: rejected: %s", label, variant, no_sav)
-                return rec
-            checkpoint()
-            miter = miter_check()
-            checkpoint()
-            sim = app_sim()
-        else:
-            # Synthesis, miter and application simulation are independent subprocess steps: run them together.
-            if inner_jobs > 1:
-                with ThreadPoolExecutor(max_workers=3) as ap:
-                    a_res, miter, sim = (f.result() for f in [ap.submit(g) for g in (synth, miter_check, app_sim)])
-            else:
-                a_res = synth()
-                checkpoint()
-                miter = miter_check()
-                checkpoint()
-                sim = app_sim()
-            checkpoint()
-        rec.update(lcs=a_res["estimated_lcs"], luts=a_res["total_luts"], _res=a_res)
-        rec["savings_ok"] = a_res["estimated_lcs"] < exact_res["estimated_lcs"] or a_res["total_luts"] < exact_res["total_luts"]
-        no_sav = (f"no top-level savings (LC {exact_res['estimated_lcs']}->{a_res['estimated_lcs']}, "
-                  f"LUT {exact_res['total_luts']}->{a_res['total_luts']})")
-        errs = evaluator.error_stats(bench_id, exact_sim["outputs"], sim["outputs"], bench["relax_wire"], skip)
-        app = evaluator.app_metrics(bench_id, vectors, exact_sim["outputs"], sim["outputs"],
-                                       relax_wire=bench["relax_wire"], skip=skip)
-        fails = []
-        if miter.get("control_integrity") != "PASSED":
-            fails.append("control outputs corrupted")
-        q_fails, q_recs = quality.evaluate(errs, None, app)     # every constraint must hold, fixed message order
-        fails += q_fails
-        rec.update(wce=errs["wce"], med=errs["med"], mred_pct=errs["mred"] * 100.0, app_value=app["value"],
-                   err_ok=not fails, _errs=errs, _app=app, _quality=q_recs)
-        if not fails:
-            rec["_sim_out"] = sim["outputs"]      # kept for the held-out reuse; dropped for rejected candidates
-        if fails or not rec["savings_ok"]:
-            rec.update(outcome="rejected", reason="; ".join(fails + ([] if rec["savings_ok"] else [no_sav])))
-            logger.info("  %s [%s]: rejected: %s", label, variant, rec["reason"])
-        else:
-            rec.update(outcome="passed checks")
-        return rec
-
-    def finalize(rec: Dict[str, Any], top_v: Path, map_v: Path, map_j: Path, formal_ctrl: str, formal_wce: str) -> Dict[str, Any]:
-        rec.update(outcome="accepted", formal_control=formal_ctrl, formal_wce=formal_wce)
-        if top_v != final_approx_top_v:
-            shutil.copy(top_v, final_approx_top_v)
-        if map_v != approx_map_v:
-            shutil.copy(map_v, approx_map_v)
-            shutil.copy(map_j, approx_map_j)
-        e = rec["_errs"]
-        logger.info("  ACCEPTED %s: LC %d -> %d | WCE=%g MED=%.3f MRED=%.4f%% | %s=%s | formal %s/%s", rec["candidate"],
-                    exact_res["estimated_lcs"], rec["lcs"], e["wce"], e["med"], e["mred"] * 100,
-                    rec["_app"]["name"], fmt(rec["_app"]["value"], 3), formal_ctrl, formal_wce)
-        return {"name": rec["candidate"] + (f" [{rec['variant']}]" if rec["variant"] in variants else ""),
-                "res": rec["_res"], "errs": e, "app": rec["_app"], "formal_ctrl": formal_ctrl, "formal_wce": formal_wce,
-                "quality": rec["_quality"], "sim_out": rec.get("_sim_out"), "heldout": rec.get("_heldout"),
-                "heldout_reason": rec.get("_heldout_reason")}
-
+def _tools(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig) -> Tools:
+    """The synthesis, simulation and proof steps of the acceptance gates for one prepared design."""
+    wire, ev = d.bench["relax_wire"], d.evaluator
     ho_cache: Dict[str, Any] = {}
+    wce_metric = str(d.bench["metric"]).upper() == "WCE"
 
-    def heldout_violations(rec: Dict[str, Any], top_v: Path, tag: str) -> List[str]:
-        """Constraint violations of a candidate on the held-out stream (empty: passes, or no held-out stream)."""
-        if not hasattr(evaluator, "build_heldout"):
-            return []
+    def synth(top_v: Path, map_v: Path, map_j: Path) -> Dict[str, Any]:
+        return estimator.evaluate_netlist(top_v, top_module=d.top, work_dir=d.work, out_mapped_vlog=map_v,
+                                          out_mapped_json=map_j)
+
+    def control_ok(top_v: Path) -> bool:
+        res = MiterVerifier(exact_vlog=d.exact_top_v, approx_vlog=top_v, meta_json=d.cone_meta, num_cycles=1000,
+                            enable_formal=False, sim_timeout=SIM_TIMEOUT_S).verify()
+        return res.get("control_integrity") == "PASSED"
+
+    def measure(top_v: Path, key: str) -> Measurement:
+        norm = _normalize_rtl(top_v, d.top, d.app_dir / f"approx_norm_{key}.v")
+        out = run_vector_sim([norm], vectors=d.vectors, tag=f"app_approx_{key}", **d.sim_kw)["outputs"]
+        errs = ev.error_stats(d.spec.id, d.exact_sim["outputs"], out, wire, d.skip)
+        app = ev.app_metrics(d.spec.id, d.vectors, d.exact_sim["outputs"], out, relax_wire=wire, skip=d.skip)
+        fails, recs = d.quality.evaluate(errs, None, app)
+        return Measurement(errs, app, fails, recs, out)
+
+    def heldout(top_v: Path, sim_out: Any, key: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        if not hasattr(ev, "build_heldout"):
+            return None, "evaluator provides no held-out stream"
         try:
-            h = _heldout(evaluator, quality, bench_id, bench["relax_wire"], skip, vectors, exact_sim["outputs"],
-                         rec.get("_sim_out"), app_dir / "exact_norm.v", top_v, top_mod, sim_kw, cache=ho_cache, tag=tag)
+            h = _heldout(ev, d.quality, d.spec.id, wire, d.skip, d.vectors, d.exact_sim["outputs"], sim_out,
+                         d.app_dir / "exact_norm.v", top_v, d.top, d.sim_kw, cache=ho_cache, tag=f"heldout_{key}")
         except Exception as exc:                  # cannot be evaluated: do not lose the candidate, but say so
-            logger.warning("Held-out gate for %s failed: %s", rec["candidate"], exc)
-            rec["_heldout_reason"] = f"held-out gate could not be evaluated: {exc}"[:300]
-            return []
-        if h is None:
-            rec["_heldout_reason"] = "evaluator provides no held-out stream"
-            return []
-        rec["_heldout"] = h
-        return list(h["violations"])
+            logger.warning("Held-out gate failed: %s", exc)
+            return None, f"held-out gate could not be evaluated: {exc}"[:300]
+        return (h, None) if h is not None else (None, "evaluator provides no held-out stream")
 
-    exact_code = exact_top_v.read_text(encoding="utf-8", errors="ignore")
-    ppgs = PpgPruner.detect_ppg_modules(exact_code)
-    tr = meta.get("through_registers") if through else None
-    accepted, fallback_reason, exploration = _explore_stage(
-        bench=bench, bench_work=bench_work, exact_top_v=exact_top_v, exact_code=exact_code, ppgs=ppgs, tr=tr,
-        annotated_files=annotated_files, top_mod=top_mod, cone_v=cone_v, shell_v=shell_v, cone_meta=cone_meta,
-        has_safe_cone=has_safe_cone, quality=quality, estimator=estimator,
-        cone_estimator=cone_estimator or FpgaEstimator(family="xc7", device=FPGA_DEVICE,
-                                                       nodsp=getattr(estimator, "nodsp", False)),
-        exact_res=exact_res, evaluator=evaluator, sim_kw=sim_kw, skip=skip, inner_jobs=inner_jobs,
-        assess=assess, finalize=finalize, attempts=attempts, approx_cone_v=approx_cone_v, app_vectors=vectors,
-        heldout_gate=heldout_violations)
-    reg_info: Optional[Dict[str, Any]] = None
-    if tr is not None:
-        reg_info = {"relaxed_registers": tr["num_registers_relaxed"], "arithmetic_sites": len(tr["sites"]),
-                    "sites_behind_registers": len(tr["sites_behind_registers"]), "tried": 0, "accepted": None}
+    def prove(top_v: Path, cone_a: Optional[Path]) -> Tuple[str, str]:
+        if cone_a is None:
+            return _formal_control(d.exact_top_v, top_v, d.cone_meta, cfg.formal_timeout_s), NO_CONE_PROOF
+        return _formal_checks(d.exact_top_v, top_v, d.exact_cone, cone_a, d.cone_meta, d.top, check_wce=wce_metric,
+                              timeout=cfg.formal_timeout_s)
 
-    for r in attempts:   # drop internal objects before export
-        for k in [k for k in r if k.startswith("_")]:
-            r.pop(k)
+    return Tools(synth=synth, control_ok=control_ok, measure=measure, heldout=heldout, prove=prove)
 
+
+def run_design(spec: Union[DesignSpec, Dict[str, Any]], estimator: FpgaEstimator, config: Optional[RunConfig] = None, *,
+               work_dir: Union[str, Path], evaluator: Any = None,
+               cone_estimator: Optional[FpgaEstimator] = None) -> Dict[str, Any]:
+    """Prepare, explore, select, verify and report one design."""
+    if not isinstance(spec, DesignSpec):
+        spec = DesignSpec.from_dict(spec)
+    cfg = config or RunConfig.from_env()
+    d = _prepare(spec, estimator, cfg, work_dir, evaluator)
+    acc = Acceptance(d.exact_res, _tools(d, estimator, cfg))
+    attempts: List[Attempt] = []
+    cone_est = cone_estimator or FpgaEstimator(family="xc7", device=FPGA_DEVICE, nodsp=getattr(estimator, "nodsp", False))
+    accepted, fallback_reason, exploration = _explore_stage(d, cfg, acc, estimator, cone_est, attempts)
+    return _report(d, estimator, cfg, accepted, fallback_reason, exploration, attempts)
+
+
+def _report(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig, accepted: Optional[Attempt],
+            fallback_reason: Optional[str], exploration: Optional[Dict[str, Any]],
+            attempts: List[Attempt]) -> Dict[str, Any]:
+    """Final netlists, error statistics, power and the result record."""
+    bench, ev, wire, work = d.bench, d.evaluator, d.bench["relax_wire"], d.work
+    exact_out = d.exact_sim["outputs"]
+    final_top_v = work / "final_approx_top.v"
+    approx_map_v, approx_map_j = work / "approx_mapped.v", work / "approx_mapped.json"
     fell_back = accepted is None
     if fell_back:
         logger.warning("Keeping exact design: %s", fallback_reason)
-        shutil.copy(exact_top_v, final_approx_top_v)
-        shutil.copy(exact_map_v, approx_map_v)
-        shutil.copy(exact_map_j, approx_map_j)
-        approx_res = dict(exact_res)
-        method = "exact (fallback)"
+        src = (d.exact_top_v, d.exact_map_v, d.exact_map_j)
+        approx_res, method = dict(d.exact_res), "exact (fallback)"
         errs = {"wce": 0.0, "med": 0.0, "mred": 0.0, "er": 0.0}
-        app = evaluator.app_metrics(bench_id, vectors, exact_sim["outputs"], exact_sim["outputs"],
-                                       relax_wire=bench["relax_wire"], skip=skip)
+        app = ev.app_metrics(d.spec.id, d.vectors, exact_out, exact_out, relax_wire=wire, skip=d.skip)
         formal_ctrl = formal_wce = "N/A (exact design kept)"
-        _, q_recs = quality.evaluate(evaluator.error_stats(bench_id, exact_sim["outputs"], exact_sim["outputs"],
-                                                           bench["relax_wire"], skip), None, app)
+        _, q_recs = d.quality.evaluate(ev.error_stats(d.spec.id, exact_out, exact_out, wire, d.skip), None, app)
+        heldout, heldout_reason, approx_out = None, "exact design kept; nothing to evaluate", exact_out
     else:
-        approx_res, method, errs, app = accepted["res"], accepted["name"], accepted["errs"], accepted["app"]
-        formal_ctrl, formal_wce = accepted["formal_ctrl"], accepted["formal_wce"]
-        q_recs = accepted["quality"]
-    app["note"] = ctx.get("note", "")
-    app["samples"] = len(vectors)
+        m = accepted.measured
+        src = (accepted.top_v, accepted.map_v, accepted.map_j)
+        if accepted.cone_v is not None:
+            shutil.copy(accepted.cone_v, work / "champion_approx_cone.v")
+        approx_res, errs, app, q_recs = accepted.res, m.errs, m.app, m.quality
+        method = accepted.candidate + (f" [{accepted.variant}]" if accepted.variant in cfg.cone_variants else "")
+        formal_ctrl, formal_wce = accepted.formal_control, accepted.formal_wce
+        heldout, heldout_reason, approx_out = accepted.heldout, accepted.heldout_reason, m.outputs or exact_out
+        logger.info("  ACCEPTED %s: LC %d -> %d | WCE=%g MED=%.3f MRED=%.4f%% | %s=%s | formal %s/%s", accepted.candidate,
+                    d.exact_res["estimated_lcs"], approx_res["estimated_lcs"], errs["wce"], errs["med"],
+                    errs["mred"] * 100, app["name"], fmt(app["value"], 3), formal_ctrl, formal_wce)
+    for s, dst in zip(src, (final_top_v, approx_map_v, approx_map_j)):
+        shutil.copy(s, dst)
+    app["note"] = d.ctx.get("note", "")
+    app["samples"] = len(d.vectors)
     errors_full: Optional[Dict[str, Any]] = None
     try:
         from axfpga.quality.metrics import decoded as _decoded
-        a_rows = exact_sim["outputs"] if fell_back else (accepted.get("sim_out") or exact_sim["outputs"])
-        n_rows = min(len(exact_sim["outputs"]), len(a_rows))
-        e_col = _decoded(evaluator.fmt, exact_sim["outputs"], bench["relax_wire"], skip, n_rows)
-        a_col = _decoded(evaluator.fmt, a_rows, bench["relax_wire"], skip, n_rows)
-        errors_full = error_metrics(e_col, a_col, int(getattr(evaluator.fmt, "width", 0) or 0))
+        n_rows = min(len(exact_out), len(approx_out))
+        e_col = _decoded(ev.fmt, exact_out, wire, d.skip, n_rows)
+        a_col = _decoded(ev.fmt, approx_out, wire, d.skip, n_rows)
+        errors_full = error_metrics(e_col, a_col, int(getattr(ev.fmt, "width", 0) or 0))
         errors_full["domain"] = "application stream, relaxed output decoded in its number format"
     except Exception as exc:
         logger.warning("full error metrics unavailable: %s", exc)
 
-    heldout: Optional[Dict[str, Any]] = None
-    heldout_reason: Optional[str] = None
-    if fell_back:
-        heldout_reason = "exact design kept; nothing to evaluate"
-    elif accepted is not None and (accepted.get("heldout") is not None or accepted.get("heldout_reason")):
-        heldout, heldout_reason = accepted.get("heldout"), accepted.get("heldout_reason")   # from the acceptance gate
-    elif not hasattr(evaluator, "build_heldout"):
-        heldout_reason = "evaluator provides no held-out stream"
-    else:
-        try:
-            logger.info("[Stage 7b] Held-out stream evaluation of the accepted design...")
-            heldout = _heldout(evaluator, quality, bench_id, bench["relax_wire"], skip, vectors, exact_sim["outputs"],
-                               accepted["sim_out"], app_dir / "exact_norm.v", final_approx_top_v, top_mod, sim_kw,
-                               cache=ho_cache)
-        except Exception as exc:                  # reported, not enforced: a held-out failure must not lose the design
-            logger.warning("Held-out evaluation failed: %s", exc)
-            heldout_reason = f"held-out evaluation failed: {exc}"
-    if accepted is not None:
-        accepted.pop("sim_out", None)
-
-    # Stage 8: activity-based power of mapped netlists
-    logger.info("[Stage 8] Activity-based dynamic power @ %.0f MHz...", F_CLK_MHZ)
-    pvecs = power_cap(evaluator.power_vectors(bench_id, vectors), POWER_CYCLES)
-    pwr_dir = bench_work / "power"
-    pk = dict(sim_kw, work_dir=pwr_dir, vcd=True)
+    logger.info("[Report] activity-based dynamic power @ %.0f MHz", F_CLK_MHZ)
+    pvecs = power_cap(ev.power_vectors(d.spec.id, d.vectors), POWER_CYCLES)
+    pwr_dir = work / "power"
+    pk = dict(d.sim_kw, work_dir=pwr_dir, vcd=True)
 
     def power_of(map_v: Path, map_j: Path, tag: str) -> Dict[str, Any]:
         ps = run_vector_sim([map_v], vectors=pvecs, tag=tag, **pk)
-        return estimate_dynamic_power(map_j, top_mod, ps["vcd"], ps["cycles"], F_CLK_MHZ)
+        return estimate_dynamic_power(map_j, d.top, ps["vcd"], ps["cycles"], F_CLK_MHZ)
 
-    with ThreadPoolExecutor(max_workers=2 if inner_jobs > 1 else 1) as pp:
-        f_e = pp.submit(power_of, exact_map_v, exact_map_j, "pwr_exact")
+    with ThreadPoolExecutor(max_workers=2 if cfg.jobs > 1 else 1) as pp:
+        f_e = pp.submit(power_of, d.exact_map_v, d.exact_map_j, "pwr_exact")
         f_a = None if fell_back else pp.submit(power_of, approx_map_v, approx_map_j, "pwr_approx")
         exact_pwr = f_e.result()
         approx_pwr = exact_pwr if fell_back else f_a.result()
@@ -635,14 +564,20 @@ def run_design(spec: Union[DesignSpec, Dict[str, Any]], estimator: FpgaEstimator
         f.unlink()
     logger.info("Power: exact %.3f mW -> approx %.3f mW", exact_pwr["dynamic_power_mw"], approx_pwr["dynamic_power_mw"])
 
-    eu, au = _util(exact_res, exact_pwr), _util(approx_res, approx_pwr)
-    out_bits = dict(ports["outputs"]).get(bench["relax_wire"])   # width of the relaxed output (full scale = 2^bits - 1)
+    tr = d.through
+    reg_info = None if tr is None else {
+        "relaxed_registers": tr["num_registers_relaxed"], "arithmetic_sites": len(tr["sites"]),
+        "sites_behind_registers": len(tr["sites_behind_registers"]),
+        "tried": sum(1 for a in attempts if a.info.get("technique") == "trunc_reg"),
+        "accepted": accepted.candidate if accepted is not None and accepted.info.get("technique") == "trunc_reg" else None}
+    eu, au = _util(d.exact_res, exact_pwr), _util(approx_res, approx_pwr)
+    out_bits = dict(d.ports["outputs"]).get(wire)   # width of the relaxed output (full scale = 2^bits - 1)
     return {
-        "id": bench_id,
+        "id": d.spec.id,
         "name": bench["name"],
         "domain": bench["domain"],
-        "top": top_mod,
-        "device": part,
+        "top": d.top,
+        "device": d.part,
         "dsp_inference": not getattr(estimator, "nodsp", False),
         "engine": "design-space exploration",
         "method": method,
@@ -666,125 +601,116 @@ def run_design(spec: Union[DesignSpec, Dict[str, Any]], estimator: FpgaEstimator
         },
         "formal": {"control_equivalence": formal_ctrl, "wce_bound": formal_wce},
         "certification": certification_record(formal_ctrl, formal_wce, exact_design=fell_back),
-        "limits": {"wce": bench["bound"], "med": quality.med_limit,
-                   "mred_pct": None if quality.mred_limit is None else quality.mred_limit * 100.0, "app": app["threshold"]},
+        "limits": {"wce": bench["bound"], "med": d.quality.med_limit,
+                   "mred_pct": None if d.quality.mred_limit is None else d.quality.mred_limit * 100.0, "app": app["threshold"]},
         "quality": q_recs,
         "heldout": heldout,
         "heldout_reason": heldout_reason,
         "exploration": exploration,
         "errors_full": errors_full,
         "through_registers": reg_info,
-        "attempts": attempts,
+        "attempts": [a.export() for a in attempts],
         "app": app,
         "power_model": {k: exact_pwr[k] for k in ("method", "f_clk_mhz", "energy_pj")} | {"cycles": exact_pwr["cycles"]},
     }
 
 
-EXPLORE_TRIES = 5          # archive points tried per technique when the synthesized design fails a check (app metric)
 NO_CONE_PROOF = "N/A (design-level technique; errors measured on application stream)"
 
 
-def _explore_stage(*, bench, bench_work, exact_top_v, exact_code, ppgs, tr, annotated_files, top_mod, cone_v, shell_v,
-                   cone_meta, has_safe_cone, quality, estimator, cone_estimator, exact_res, evaluator, sim_kw, skip,
-                   inner_jobs, assess, finalize, attempts, approx_cone_v, app_vectors=None, heldout_gate=None):
-    """Design-space exploration of C_safe, one search per technique, then the synthesized check of each technique's"""
-    ex_dir = bench_work / "explore"
-    algorithm = algorithm_from_env()
-    only = techniques_from_env()
+def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: FpgaEstimator,
+                   cone_estimator: FpgaEstimator, attempts: List[Attempt]):
+    """One search per technique, whole-design checks of each technique's best points, proof of the cheapest."""
+    bench, ex_dir = d.bench, d.work / "explore"
+    only = list(cfg.techniques) if cfg.techniques else None
     primary = "med" if str(bench["metric"]).upper() == "MED" else "wce"
-    limits = {c.metric: c.threshold for c in quality.constraints if c.metric in LOWER_METRICS and c.op in ("<=", "<")}
-    exact_cost = exact_res["estimated_lcs"] + DSP_LC_WEIGHT * exact_res["dsps"]
-    info: Dict[str, Any] = {"algorithm": algorithm, "primary_metric": primary, "limits": limits, "techniques": [],
-                            "winner": None, "re_search": False, "base_cost": exact_cost}
+    limits = {c.metric: c.threshold for c in d.quality.constraints if c.metric in LOWER_METRICS and c.op in ("<=", "<")}
+    info: Dict[str, Any] = {"algorithm": cfg.algorithm, "primary_metric": primary, "limits": limits, "techniques": [],
+                            "winner": None, "re_search": False, "base_cost": cost(d.exact_res)}
+    exact_code = d.exact_top_v.read_text(encoding="utf-8", errors="ignore")
+    ppgs = PpgPruner.detect_ppg_modules(exact_code)
+    tr = d.through
 
     def build(lim: Dict[str, float], tag: str) -> Tuple[List[Any], Dict[str, Any]]:
         evaluators: Dict[str, Any] = {}
         techs: List[Any] = []
-        if has_safe_cone:
+        if d.has_cone:
             try:
-                cev = ConeEvaluator(cone_v, cone_meta, ex_dir / tag / "cone", cone_estimator, lim)
+                cev = ConeEvaluator(d.cone_v, d.cone_meta, ex_dir / tag / "cone", cone_estimator, lim)
                 evaluators["cone"] = cev
-                techs += cone_techniques(cev, cone_v, cone_meta, ex_dir / tag, float(bench["bound"]), only)
+                techs += cone_techniques(cev, d.cone_v, d.cone_meta, ex_dir / tag, float(bench["bound"]), only)
             except Exception as exc:
                 logger.warning("cone exploration unavailable: %s", exc)
         want = (lambda n: only is None or n in only)
         reg_sites = list(tr["sites"]) if (tr and tr.get("sites_behind_registers")) else []
         if (ppgs and want("ppg_design")) or (reg_sites and want("trunc_reg")):
             try:
-                dev = DesignEvaluator(exact_top_v, top_mod, ex_dir / tag / "design", estimator, lim,
-                                      dict(sim_kw), evaluator.fmt, bench["relax_wire"], skip,
-                                      lambda src, out: _normalize_rtl(src, top_mod, out), exact_res,
-                                      vectors=app_vectors)
+                dev = DesignEvaluator(d.exact_top_v, d.top, ex_dir / tag / "design", estimator, lim,
+                                      dict(d.sim_kw), d.evaluator.fmt, bench["relax_wire"], d.skip,
+                                      lambda src, out: _normalize_rtl(src, d.top, out), d.exact_res,
+                                      vectors=d.vectors)
                 evaluators["design"] = dev
                 info["design_stimulus"] = dev.stimulus
                 if ppgs and want("ppg_design"):
                     k_max = max(i + j for i, j in ppgs) + 1
                     techs.append(PpgDesignTechnique(exact_code, k_max, PpgPruner(work_dir=ex_dir / tag / "ppg")))
                 if reg_sites and want("trunc_reg"):
-                    techs.append(RegTechnique([str(f) for f in annotated_files], top_mod, reg_sites))
+                    techs.append(RegTechnique([str(f) for f in d.annotated_files], d.top, reg_sites))
             except Exception as exc:
                 logger.warning("design-level exploration unavailable: %s", exc)
         return techs, evaluators
 
     def check(summaries: List[Dict[str, Any]], tag: str) -> List[Dict[str, Any]]:
-        """Synthesize and check the best points of every technique (in parallel over techniques)."""
-        cdir = bench_work / "explore_check" / tag
+        """Whole-design check of the best points of every technique (in parallel over techniques)."""
+        cdir = d.work / "explore_check" / tag
 
         def one(s: Dict[str, Any]) -> Dict[str, Any]:
-            res = {"technique": s["technique"], "tries": 0, "passed": False, "rec": None, "reasons": []}
-            for i, row in enumerate([r for r in s["ranked"] if r["cost"] is not None and r["cost"] < s["base_cost"]][:EXPLORE_TRIES]):
+            res = {"technique": s["technique"], "tries": 0, "passed": False, "attempt": None, "reasons": []}
+            rows = [r for r in s["ranked"] if r["cost"] is not None and r["cost"] < s["base_cost"]][:cfg.tries]
+            for i, row in enumerate(rows):
                 res["tries"] += 1
-                adir = cdir / f"{s['technique']}_{i}"
-                adir.mkdir(parents=True, exist_ok=True)
                 label = f"{s['technique']}: {row['describe']}"[:160]
-                variants = ("raw", "remapped") if s["level"] == "cone" else ("design",)
-                for variant in variants:
-                    vdir = adir / variant
+                for variant in (cfg.cone_variants if s["level"] == "cone" else ("design",)):
+                    vdir = cdir / f"{s['technique']}_{i}" / variant
                     vdir.mkdir(parents=True, exist_ok=True)
+                    cone_a, top_a = None, Path(row["path"])
                     if s["level"] == "cone":
                         cone_a, top_a = vdir / "approx_cone.v", vdir / "final_top.v"
                         try:
                             src = Path(row["path"]) if variant == "raw" else \
                                 remap(Path(row["path"]), cone_estimator, vdir / "remapped_cone.v")
                             shutil.copy(src, cone_a)
-                            _reintegrate(bench, vdir, shell_v, cone_v, cone_a, top_a)
+                            _reintegrate(bench, vdir, d.shell_v, d.cone_v, cone_a, top_a)
                         except Exception as exc:
                             res["reasons"].append(f"reintegration failed: {exc}"[:200])
                             break
-                    else:
-                        cone_a, top_a = None, Path(row["path"])
-                    map_v, map_j = vdir / "approx_mapped.v", vdir / "approx_mapped.json"
                     try:
-                        rec = assess(top_a, label, variant, map_v, map_j, need_savings_first=True,
-                                     cancel=threading.Event(), key=f"x_{tag}_{s['technique']}_{i}_{variant}")
+                        a = acc.check(top_a, label, variant, vdir, f"x_{tag}_{s['technique']}_{i}_{variant}", cone_a,
+                                      info={"technique": s["technique"], "search_cost": row["cost"], "genome": row["genome"]})
                     except Exception as exc:
                         res["reasons"].append(f"check failed: {exc}"[:200])
                         break
-                    rec.update(technique=s["technique"], search_cost=row["cost"], genome=row["genome"],
-                               _paths=(top_a, map_v, map_j, cone_a))
-                    attempts.append(rec)
-                    if rec.get("outcome") == "passed checks" and heldout_gate is not None:
-                        viol = heldout_gate(rec, top_a, f"heldout_x_{tag}_{s['technique']}_{i}_{variant}")
-                        if viol:
-                            rec.update(outcome="rejected", reason="held-out stream: " + "; ".join(viol))
-                            logger.info("  %s [%s]: rejected on the held-out stream: %s", label, variant, "; ".join(viol))
-                    if rec.get("outcome") == "passed checks":
-                        res.update(passed=True, rec=rec)
+                    attempts.append(a)
+                    if a.outcome == PASSED:
+                        res.update(passed=True, attempt=a)
                         break
-                    res["reasons"].append(rec.get("reason", "rejected"))
-                    if not str(rec.get("reason", "")).startswith("no top-level savings"):
+                    res["reasons"].append(a.reason or "rejected")
+                    if a.gate != "savings":
                         break                      # an error failure is the same for both variants
                 if res["passed"]:
                     break
             return res
 
-        with ThreadPoolExecutor(max_workers=max(1, min(inner_jobs, 4))) as pool:
+        with ThreadPoolExecutor(max_workers=max(1, min(cfg.jobs, 4))) as pool:
             return list(pool.map(one, summaries))
+
+    def search(techs: List[Any], evs: Dict[str, Any], tag: str) -> List[Dict[str, Any]]:
+        return explore(techs, evs, ex_dir / tag, cfg.algorithm, cfg.jobs, primary, cfg.budget_fe, cfg.budget_s, cfg.seed)
 
     techs, evs = build(limits, "main")
     logger.info("[Explore] %d technique(s): %s | algorithm %s | limits %s", len(techs), ", ".join(t.name for t in techs),
-                algorithm, limits)
-    summaries = explore(techs, evs, ex_dir / "main", algorithm, inner_jobs, primary)
+                cfg.algorithm, limits)
+    summaries = search(techs, evs, "main")
     checks = check(summaries, "main")
     savings_only = all(r.startswith(("no top-level savings", "uses more DSP")) for c in checks for r in c["reasons"])
     if not any(c["passed"] for c in checks) and any(s["best"] for s in summaries) and not savings_only:
@@ -793,46 +719,30 @@ def _explore_stage(*, bench, bench_work, exact_top_v, exact_code, ppgs, tr, anno
         info["re_search"] = True
         techs2, evs2 = build(half, "half")
         keep = {s["technique"] for s in summaries if s["best"]}
-        summaries2 = explore([t for t in techs2 if t.name in keep], evs2, ex_dir / "half", algorithm, inner_jobs, primary)
+        summaries2 = search([t for t in techs2 if t.name in keep], evs2, "half")
         checks2 = check(summaries2, "half")
         for s in summaries2:
             s["technique_run"] = "half-limit re-search"
         summaries, checks = summaries + summaries2, checks + checks2
-    by_tech = {c["technique"]: c for c in checks}
-    for s in summaries:
-        c = by_tech.get(s["technique"]) or {}
-        rec = c.get("rec")
-        s["synthesized"] = None if rec is None else {
-            "candidate": rec["candidate"], "lcs": rec["lcs"], "luts": rec["luts"],
-            "ffs": rec["_res"]["ffs"], "dsps": rec["_res"]["dsps"], "carry4": rec["_res"]["carry4"],
-            "cost": rec["lcs"] + DSP_LC_WEIGHT * rec["_res"]["dsps"], "wce": rec.get("wce"), "med": rec.get("med"),
-            "mred_pct": rec.get("mred_pct"), "app_value": rec.get("app_value")}
+    for s, c in zip(summaries, checks):
+        a = c.get("attempt")
+        s["synthesized"] = None if a is None else {
+            "candidate": a.candidate, "lcs": a.res["estimated_lcs"], "luts": a.res["total_luts"], "ffs": a.res["ffs"],
+            "dsps": a.res["dsps"], "carry4": a.res["carry4"], "cost": a.cost, "wce": a.measured.errs["wce"],
+            "med": a.measured.errs["med"], "mred_pct": a.measured.errs["mred"] * 100.0,
+            "app_value": a.measured.app["value"]}
         s["check"] = {"tries": c.get("tries", 0), "passed": c.get("passed", False), "reasons": c.get("reasons", [])[:5]}
         info["techniques"].append(s)
-    passed = [c["rec"] for c in checks if c["passed"]]
+    passed = [c["attempt"] for c in checks if c["passed"]]
     if not passed:
         reason = ("no technique found a feasible point with savings" if not any(s["best"] for s in summaries)
                   else "no synthesized design saved resources" if savings_only
                   else "no synthesized point passed the full-design checks (see exploration)")
         return None, reason, info
-    exact_cone = ex_dir / "main" / "cone" / "exact_cone_clean.v"
-    wce_metric = str(bench["metric"]).upper() == "WCE"
-    passed.sort(key=lambda r: (r["lcs"] + DSP_LC_WEIGHT * r["_res"]["dsps"], r.get("wce") or 0, r["candidate"]))
-    for win in passed:
-        top_a, map_v, map_j, cone_a = win["_paths"]
-        if cone_a is None:
-            ctrl, wce = _formal_control(exact_top_v, top_a, cone_meta), NO_CONE_PROOF
-        else:
-            ctrl, wce = _formal_checks(exact_top_v, top_a, exact_cone if exact_cone.exists() else cone_v, cone_a,
-                                       cone_meta, top_mod, check_wce=wce_metric)
-        if "FALSIFIED" in (ctrl, wce):
-            win.update(outcome="rejected", reason=f"formal control={ctrl}, WCE={wce}")
-            logger.info("  %s: rejected: %s", win["candidate"], win["reason"])
-            continue
-        if cone_a is not None:
-            shutil.copy(cone_a, approx_cone_v)
-        info["winner"] = {"technique": win["technique"], "candidate": win["candidate"], "genome": win.get("genome")}
-        return finalize(win, top_a, map_v, map_j, ctrl, wce), None, info
+    for a in sorted(passed, key=lambda a: (a.cost, a.measured.errs["wce"], a.candidate)):
+        if acc.prove(a).outcome == ACCEPTED:
+            info["winner"] = {"technique": a.info["technique"], "candidate": a.candidate, "genome": a.info.get("genome")}
+            return a, None, info
     return None, "every design that passed the checks was falsified by a formal proof", info
 
 

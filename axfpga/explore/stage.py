@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import subprocess
 import sys
 import time
@@ -12,7 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from axfpga.explore import lutnet
-from axfpga.explore.search import BUDGET_FE, BUDGET_S, DEFAULT_ALGORITHM, Exploration
+from axfpga.explore.search import BUDGET_FE, BUDGET_S, Exploration
 from axfpga.explore.techniques import CatalogTechnique, LutTechnique, SiteOpsTechnique, Technique
 
 logger = logging.getLogger("axfpga.explore")
@@ -22,15 +21,6 @@ CATALOG_FAMILIES = {
     "pyals_prune": "LUT pruning to constant 0 (single and cumulative)",
     "out_prune": "output-bit pruning of the relaxed bus",
 }
-
-
-def algorithm_from_env() -> str:
-    return os.environ.get("AXFPGA_ALGORITHM", DEFAULT_ALGORITHM)
-
-
-def techniques_from_env() -> Optional[List[str]]:
-    v = os.environ.get("AXFPGA_TECHNIQUES", "").strip()
-    return [t.strip() for t in v.split(",") if t.strip()] or None
 
 
 def list_cone_sites(cone_v: Path, module: str, out_wire: Optional[str], work: Path) -> List[Dict[str, Any]]:
@@ -86,12 +76,8 @@ def cone_techniques(ev: Any, cone_v: Path, meta_json: Optional[Path], work: Path
 
 
 def explore(techs: Sequence[Technique], evaluators: Dict[str, Any], work: Path, algorithm: str, jobs: int,
-            primary: str, budget_fe: Optional[int] = None, budget_s: Optional[float] = None,
-            seed: Optional[int] = None) -> List[Dict[str, Any]]:
+            primary: str, budget_fe: int = BUDGET_FE, budget_s: float = BUDGET_S, seed: int = 1) -> List[Dict[str, Any]]:
     """Explore every technique; returns one summary per technique (best point, front, explanation, ...)."""
-    budget_fe = budget_fe or int(os.environ.get("AXFPGA_BUDGET_FE", BUDGET_FE))
-    budget_s = budget_s or float(os.environ.get("AXFPGA_BUDGET_S", BUDGET_S))
-    seed = seed if seed is not None else int(os.environ.get("AXFPGA_SEED", 1))
     out = []
     for t in techs:
         ev = evaluators[t.level]

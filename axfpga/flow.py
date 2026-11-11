@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from axfpga.config import GOALS, RunConfig
 from axfpga.cone_extractor import ConeExtractor
 from axfpga.estimator import FpgaEstimator
 from axfpga.pipeline import DesignSpec, _top_ports, run_design
@@ -32,21 +33,16 @@ class AxcFlow:
         clk_port: str = "clk",
         clk_period_ns: float = 10.0,
         sim_samples: int = 1000,
-        verify_cycles: int = 500,
-        decompose_operators: bool = False,
-        use_realistic_traces: bool = True,
         stimulus_file: Optional[str | Path] = None,
-        enable_formal: bool = True,
-        formal_timeout: int = 60,
-        axc_method: str = "pyals",
         override_bound: Optional[float] = None,
         fpga_family: str = "xc7",
-        fpga_device: str = "xc7a35t",
+        fpga_device: str = "xc7z010",
         fpga_nodsp: bool = False,
         top: Optional[str] = None,
         dsp: Optional[bool] = None,
         plugin: Optional[str | Path] = None,
         seed: Optional[int] = None,
+        config: Optional[RunConfig] = None,
     ):
         files = [input_verilog] if isinstance(input_verilog, (str, Path)) else list(input_verilog)
         self.input_files: List[Path] = [Path(f).resolve() for f in files]
@@ -60,16 +56,10 @@ class AxcFlow:
         self.fpga_family = fpga_family.lower()
         self.fpga_device = fpga_device.lower()
         self.fpga_nodsp = (not dsp) if dsp is not None else fpga_nodsp
-        self.axc_method = axc_method
         self.stimulus = str(Path(stimulus_file).resolve()) if stimulus_file else None   # overrides axc_stimulus
         self.plugin = str(Path(plugin).resolve()) if plugin else None                   # overrides axc_plugin
         self.seed = seed                                                                # overrides axc_seed
-        ignored = []
-        if not enable_formal:
-            ignored.append("enable_formal=False")
-        if ignored:
-            logger.warning("Ignored by the pipeline: %s", ", ".join(ignored))
-
+        self.config = config or RunConfig.from_env(jobs=min(8, os.cpu_count() or 1))
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
     @staticmethod
@@ -128,7 +118,7 @@ class AxcFlow:
                           seed=self.seed)
         work = self.output_dir / "work"
         est = FpgaEstimator(family=self.fpga_family, device=self.fpga_device, nodsp=self.fpga_nodsp)
-        result = run_design(spec, est, min(8, os.cpu_count() or 1), work_dir=work, evaluator=None, cone_estimator=est)
+        result = run_design(spec, est, self.config, work_dir=work, cone_estimator=est)
         result["device"] = self.fpga_device
         # Schema-valid record list (docs/schema/result.schema.json is an array of results)
         (self.output_dir / "result.json").write_text(json.dumps([result], indent=2, default=str), encoding="utf-8")
@@ -183,7 +173,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     parser.add_argument("--dsp", choices=["on", "off"], default="on", help="Allow DSP slice inference (default: on)")
     parser.add_argument("--nodsp", action="store_true", help="Alias for --dsp off")
     parser.add_argument("--fpga-family", default="xc7", help="Target FPGA family (default: xc7)")
-    parser.add_argument("--fpga-device", default="xc7a35t", help="Target FPGA reference device (default: xc7a35t)")
+    parser.add_argument("--fpga-device", default="xc7z010", help="Target FPGA reference device (default: xc7z010)")
     parser.add_argument("--clk", "--clk-port", dest="clk", default="clk", help="Clock port name for the SDC")
     parser.add_argument("--period", "--clk-period", dest="period", type=float, default=10.0, help="Clock period in ns")
     parser.add_argument("-s", "--samples", type=int, default=1000, help="Random stimulus cycles for error measurement")
@@ -193,13 +183,14 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     parser.add_argument("--plugin", default=None, metavar="FILE", help="Python plugin with stimulus() / metric() (overrides axc_plugin)")
     parser.add_argument("--seed", type=int, default=None, help="Random stimulus seed (overrides axc_seed)")
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose logging")
-    # Deprecated, accepted and ignored
-    parser.add_argument("-n", "--verify-cycles", type=int, default=300, help=argparse.SUPPRESS)
-    parser.add_argument("--decompose", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("-a", "--method", default="pyals", choices=["pyals", "als", "auto"], help=argparse.SUPPRESS)
-    parser.add_argument("--no-trace", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--no-formal", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--formal-timeout", type=int, default=60, help=argparse.SUPPRESS)
+    parser.add_argument("--goal", choices=GOALS, default=None, help="What the selected design minimizes (default: area)")
+    parser.add_argument("--algorithm", default=None, help="Search algorithm")
+    parser.add_argument("--budget", type=int, default=None, metavar="N", help="Evaluations per search")
+    parser.add_argument("--time-budget", type=float, default=None, metavar="SECONDS", help="Seconds per search")
+    parser.add_argument("--search-seed", type=int, default=None, help="Seed of the search")
+    parser.add_argument("-j", "--jobs", type=int, default=None, help="Parallel evaluations (default: up to 8)")
+    parser.add_argument("--through-registers", action="store_true", default=None,
+                        help="Also approximate arithmetic behind internal registers (bounded verification)")
 
     args = parser.parse_args(argv)
     logging.basicConfig(
@@ -215,7 +206,6 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         clk_port=args.clk,
         clk_period_ns=args.period,
         sim_samples=args.samples,
-        enable_formal=not args.no_formal,
         stimulus_file=args.stimulus,
         plugin=args.plugin,
         seed=args.seed,
@@ -223,6 +213,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         fpga_family=args.fpga_family,
         fpga_device=args.fpga_device,
         dsp=(args.dsp == "on") and not args.nodsp,
+        config=RunConfig.from_env(goal=args.goal, algorithm=args.algorithm, budget_fe=args.budget,
+                                  budget_s=args.time_budget, seed=args.search_seed,
+                                  jobs=args.jobs or min(8, os.cpu_count() or 1),
+                                  through_registers=args.through_registers),
     )
     sys.stdout.flush()
     saved = os.dup(1)

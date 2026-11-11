@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 # AxFPGA native components
 from axfpga.certification import Certification, result_tier
 from axfpga.estimator import FpgaEstimator
-from axfpga.config import axbench_root
+from axfpga.config import RunConfig, axbench_root
 from axfpga import cache
 from axfpga.pipeline import CONE_VARIANTS, F_CLK_MHZ, FPGA_DEVICE, FPGA_PART, DesignSpec, fmt as _fmt, run_design  # noqa: F401
 from axfpga.quality import QualitySpec
@@ -359,8 +359,8 @@ def define_benchmark_suite() -> List[Dict[str, Any]]:
 
 def run_benchmark(bench: Dict[str, Any], estimator: FpgaEstimator, inner_jobs: int = 1) -> Dict[str, Any]:
     """Run one benchmark through the AxFPGA pipeline in BUILD_DIR/<id>."""
-    return run_design(DesignSpec.from_dict(bench), estimator, inner_jobs, work_dir=BUILD_DIR / bench["id"],
-                      evaluator=None, cone_variants=CONE_VARIANTS)
+    cfg = RunConfig.from_env(jobs=inner_jobs, cone_variants=tuple(CONE_VARIANTS))
+    return run_design(DesignSpec.from_dict(bench), estimator, cfg, work_dir=BUILD_DIR / bench["id"])
 
 
 
