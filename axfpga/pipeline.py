@@ -1,8 +1,7 @@
-"""AxFPGA pipeline: one design through Yosys synthesis, PPG pruning / pyALS Tournament, verification, power."""
+"""AxFPGA pipeline: one design through synthesis, Cone extraction, exploration, verification and power."""
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import json
 import logging
@@ -25,19 +24,15 @@ from axfpga import cache
 from axfpga.config import yosys_cmd
 from axfpga.estimator import FpgaEstimator
 from axfpga.explore.design import DesignEvaluator
-from axfpga.explore.evaluate import LOWER_METRICS, ConeEvaluator, error_metrics
+from axfpga.explore.evaluate import DSP_LC_WEIGHT, LOWER_METRICS, ConeEvaluator, error_metrics, remap
 from axfpga.explore.stage import algorithm_from_env, cone_techniques, explore, techniques_from_env
 from axfpga.explore.techniques import PpgDesignTechnique, RegTechnique
-from axfpga.operators import OperatorGenerator
-from axfpga.operators.design_level import run_design_level
-from axfpga.parallel import Cancelled, depth_search, first_accepted, yosys_serialized
+from axfpga.parallel import Cancelled, yosys_serialized
 from axfpga.ppg_pruner import PpgPruner
 from axfpga.ports import resolve_clock_reset
-from axfpga.pyals_bridge import PyAlsBridge
 from axfpga.quality import QualitySpec, make_evaluator, power_cap
 from axfpga.quality.attrs import WireQuality
 from axfpga.reintegrator import Reintegrator
-from axfpga.tournament import DSP_LC_WEIGHT, Tournament
 from axfpga.verifier import FormalControlVerifier, FormalWceVerifier, MiterVerifier
 
 logger = logging.getLogger("axfpga.pipeline")
@@ -48,16 +43,10 @@ FPGA_DEVICE = "xc7z010"
 FPGA_PARTS = {"xc7z010": FPGA_PART, "xc7z020": "xc7z020clg400-1"}
 F_CLK_MHZ = 125.0
 POWER_CYCLES = 256
-TOURNAMENT_SAMPLES = 256        # random cone vectors per candidate in the Tournament (64 until Phase 5)
 FORMAL_TIMEOUT_S = 120
 SIM_TIMEOUT_S = 3600           # miter compile/run timeout (large designs, e.g. sobel_npu at 42k LUTs)
-REG_KS = (1, 2, 3, 4, 6, 8)    # operand-truncation depths tried behind registers (Stage 3c), with corrections zero and mid
-MAX_ATTEMPTS = 8               # candidates tried per design before keeping the exact design
-MAX_ATTEMPTS_SMALL = 24        # ... for designs of at most ATTEMPT_SMALL_LCS logic cells: an attempt costs seconds there, and
-ATTEMPT_SMALL_LCS = 1500       # the operator stacks fill a window of 8 with variants of one aggressive genome (Phase 5)
 MED_FRACTION_OF_BOUND = 0.5    # MED limit = WCE bound / 2
 MRED_LIMIT = 0.01              # MRED limit = 1 %
-MAX_PPG_EVALS = 7              # binary-search steps over the PPG anti-diagonal depth
 CONE_VARIANTS = ("raw", "remapped")  # reintegration variants tried per candidate, in order
 
 
@@ -87,7 +76,7 @@ class DesignSpec:
     clock: Optional[str] = None             # explicit clock / reset ports (axc_clock / axc_reset attributes win)
     reset: Optional[str] = None
     reset_active_low: Optional[bool] = None
-    through_registers: bool = True    # also relax and approximate the arithmetic behind internal registers (Stage 3c);
+    through_registers: bool = True    # also relax and approximate the arithmetic behind internal registers;
                               # the environment variable AXFPGA_THROUGH_REGISTERS=0 turns it off for a whole run
     annotated: bool = False   # sources already carry (* axc_relax *) / (* axc_precise *); do not insert attributes.
                               # bound/metric then override the attribute values in the Cone metadata.
@@ -294,12 +283,7 @@ def _formal_control(exact_top_v: Path, approx_top_v: Path, meta_json: Optional[P
 def _formal_checks(exact_top_v: Path, approx_top_v: Path, cone_v: Path, approx_cone_v: Path,
                    meta_json: Optional[Path], top_mod: str, check_wce: bool = True) -> Tuple[str, str]:
     """Yosys SAT: control-output equivalence of the tops, WCE bound of the cones."""
-    try:
-        ctrl = FormalControlVerifier(exact_vlog=exact_top_v, approx_vlog=approx_top_v, meta_json=meta_json,
-                                     timeout=FORMAL_TIMEOUT_S).verify().get("status", "ERROR")
-    except Exception as exc:
-        logger.warning("Formal control check error: %s", exc)
-        ctrl = "ERROR"
+    ctrl = _formal_control(exact_top_v, approx_top_v, meta_json)
     if not check_wce:
         return ctrl, "N/A (metric is not a worst-case bound)"
     try:
@@ -335,22 +319,10 @@ def _pct_saved(a: float, b: float) -> float:
     return round((a - b) / a * 100.0, 2) if a else 0.0
 
 
-@contextlib.contextmanager
-def _stage_pool(workers: int):
-    """Thread pool plus a cancel flag; on exit pending work is dropped and running work is awaited."""
-    cancel = threading.Event()
-    pool = ThreadPoolExecutor(max_workers=max(1, workers))
-    try:
-        yield pool, cancel
-    finally:
-        cancel.set()
-        pool.shutdown(wait=True, cancel_futures=True)
-
-
 def run_design(spec: Union[DesignSpec, Dict[str, Any]], estimator: FpgaEstimator, inner_jobs: int = 1, *,
                work_dir: Union[str, Path], evaluator: Any, cone_variants: Sequence[str] = CONE_VARIANTS,
-               tournament_estimator: Optional[FpgaEstimator] = None) -> Dict[str, Any]:
-    """Run the full Yosys + pyALS flow, verification, application metric and power on one design."""
+               cone_estimator: Optional[FpgaEstimator] = None) -> Dict[str, Any]:
+    """Explore, check and report one design."""
     if not isinstance(spec, DesignSpec):
         spec = DesignSpec.from_dict(spec)
     variants = tuple(cone_variants)
@@ -573,195 +545,20 @@ def run_design(spec: Union[DesignSpec, Dict[str, Any]], estimator: FpgaEstimator
 
     exact_code = exact_top_v.read_text(encoding="utf-8", errors="ignore")
     ppgs = PpgPruner.detect_ppg_modules(exact_code)
-    meta_mode = os.environ.get("AXFPGA_SEARCH", "meta").strip().lower() != "tournament"
-    exploration: Optional[Dict[str, Any]] = None
     tr = meta.get("through_registers") if through else None
-    if meta_mode:
-        accepted, fallback_reason, exploration = _explore_stage(
-            bench=bench, bench_work=bench_work, exact_top_v=exact_top_v, exact_code=exact_code, ppgs=ppgs, tr=tr,
-            annotated_files=annotated_files, top_mod=top_mod, cone_v=cone_v, shell_v=shell_v, cone_meta=cone_meta,
-            has_safe_cone=has_safe_cone, quality=quality, estimator=estimator,
-            cone_estimator=tournament_estimator or FpgaEstimator(family="xc7", device=FPGA_DEVICE,
-                                                                 nodsp=getattr(estimator, "nodsp", False)),
-            exact_res=exact_res, evaluator=evaluator, sim_kw=sim_kw, skip=skip, inner_jobs=inner_jobs,
-            assess=assess, finalize=finalize, attempts=attempts, approx_cone_v=approx_cone_v, app_vectors=vectors,
-            heldout_gate=heldout_violations)
-    if ppgs and not meta_mode:
-        ppg_dir = bench_work / "ppg"
-        ppg_dir.mkdir(parents=True, exist_ok=True)
-        pruner = PpgPruner(work_dir=ppg_dir)
-        k_max = max(i + j for i, j in ppgs) + 1
-        logger.info("[Stage 3a] Design-level PPG pruning: %d UB1BPPG cells, anti-diagonal depth search in [1, %d]", len(ppgs), k_max)
-
-        def eval_depth(k: int, cancel: threading.Event) -> Dict[str, Any]:
-            code_k, n_pruned = pruner.prune_code_ppg(exact_code, k)
-            top_k = ppg_dir / f"design_ppg_k{k}.v"
-            top_k.write_text(code_k, encoding="utf-8")
-            rec = assess(top_k, f"ppg_design_k{k}", "design", ppg_dir / f"k{k}_mapped.v", ppg_dir / f"k{k}_mapped.json",
-                         need_savings_first=False, cancel=cancel, key=f"ppg{k}")
-            rec.update(pruned_ppgs=n_pruned, _top=top_k)
-            return rec
-
-        with _stage_pool(inner_jobs) as (pool, cancel):
-            visited, lo = depth_search(k_max, MAX_PPG_EVALS, lambda k: eval_depth(k, cancel), lambda r: bool(r["err_ok"]),
-                                       executor=pool if inner_jobs > 1 else None, speculate=min(2, inner_jobs - 1))
-        evaluated: Dict[int, Dict[str, Any]] = {}
-        for k, rec in visited:
-            attempts.append(rec)
-            evaluated[k] = rec
-        passing = sorted((r["lcs"], r["luts"], -k, k) for k, r in evaluated.items() if r["err_ok"] and r["savings_ok"])
-        best_k = None
-        for _lcs, _luts, _nk, k in passing:
-            viol = heldout_violations(evaluated[k], ppg_dir / f"design_ppg_k{k}.v", f"heldout_ppg{k}")
-            if viol:
-                evaluated[k].update(outcome="rejected", reason="held-out stream: " + "; ".join(viol))
-                logger.info("  ppg_design_k%d rejected on the held-out stream: %s", k, "; ".join(viol))
-                continue
-            best_k = k
-            break
-        best = evaluated.get(best_k) if best_k is not None else None
-        lo = best_k if best_k is not None else lo
-        if best is not None:
-            formal_ctrl = _formal_control(exact_top_v, best["_top"], cone_meta)
-            if formal_ctrl == "FALSIFIED":
-                best.update(outcome="rejected", reason="formal control=FALSIFIED")
-            else:
-                accepted = finalize(best, best["_top"], ppg_dir / f"k{lo}_mapped.v", ppg_dir / f"k{lo}_mapped.json",
-                                    formal_ctrl, "N/A (design-level PPG pruning; errors measured on application stream)")
-        else:
-            logger.info("  no evaluated PPG depth passed every check")
-
-    # Stage 3b: pyALS Candidate Tournament on the extracted Cone
-    tournament_rec: Optional[Dict[str, Any]] = None
-    if meta_mode:
-        pass
-    elif accepted is None and not has_safe_cone:
-        logger.warning("No safe cells extracted for %s (status: %s)", top_mod, meta.get("status"))
-        fallback_reason = "no safe cone extracted" + (" and no in-budget PPG depth with savings" if ppgs else "")
-    elif accepted is None:
-        logger.info("[Stage 3b] pyALS Candidate Tournament on the safe cone...")
-        pyals_dir = bench_work / "pyals_run"
-        bridge = PyAlsBridge(cone_verilog_path=cone_v, meta_json_path=cone_meta, work_dir=pyals_dir, cut_size=4)
-        tournament = Tournament(estimator=tournament_estimator or FpgaEstimator(
-                                    family="xc7", device=FPGA_DEVICE, nodsp=getattr(estimator, "nodsp", False)),
-                                work_dir=pyals_dir, sim_samples=TOURNAMENT_SAMPLES, jobs=inner_jobs)
-        champion = tournament.run(cone_vlog=cone_v, meta_json=cone_meta, metric=bench["metric"],
-                                  bound=bench["bound"], generators=[bridge, OperatorGenerator.from_env()])
-        tournament_rec = {"baseline_lcs": champion.baseline_lcs, "baseline_luts": champion.baseline_luts,
-                          "samples": TOURNAMENT_SAMPLES, "bound": champion.bound, "metric": champion.metric,
-                          "entries": [{"name": e.name, "error": e.error, "within_bound": e.passed_bound,
-                                       "lcs": e.lcs, "luts": e.luts} for e in champion.leaderboard]}
-        attempt_limit = MAX_ATTEMPTS_SMALL if exact_res["estimated_lcs"] <= ATTEMPT_SMALL_LCS else MAX_ATTEMPTS
-        alts, gaps = _ladder(list(champion.alternatives), attempt_limit)
-        logger.info("Tournament: %d qualifying candidates (trying up to %d)", len(champion.alternatives), len(alts))
-        exact_cone_norm = pyals_dir / "exact_cone_clean.v"
-        att_root = bench_work / "attempts"
-
-        def attempt(job: Tuple[int, Any, str], cancel: threading.Event) -> Dict[str, Any]:
-            """One (candidate, variant) attempt in its own directory: reintegrate, assess, formal proofs."""
-            idx, alt, variant = job
-            adir = att_root / f"a{idx:02d}"
-            adir.mkdir(parents=True, exist_ok=True)
-            logger.info("[Attempt] %s [%s] (cone LCs %d -> %d)", alt.name, variant, champion.baseline_lcs, alt.lcs)
-            cone_a, top_a = adir / "approx_cone.v", adir / "final_top.v"
-            map_v, map_j = adir / "approx_mapped.v", adir / "approx_mapped.json"
-            src = alt.netlist_path if variant == "raw" else tournament.remap(alt.netlist_path, out_path=adir / "remapped_cone.v")
-            shutil.copy(src, cone_a)
-            _reintegrate(bench, adir, shell_v, cone_v, cone_a, top_a)
-            rec = assess(top_a, alt.name, variant, map_v, map_j, need_savings_first=True, cancel=cancel, key=f"a{idx:02d}")
-            rec.update(cone_lcs=alt.lcs, cone_baseline_lcs=champion.baseline_lcs, _paths=(top_a, map_v, map_j, cone_a))
-            if rec.get("outcome") != "passed checks":
-                return rec
-            formal_ctrl, formal_wce = _formal_checks(exact_top_v, top_a,
-                                                     exact_cone_norm if exact_cone_norm.exists() else cone_v,
-                                                     cone_a, cone_meta, top_mod,
-                                                     check_wce=bench["metric"].upper() != "MED")
-            rec["_formal"] = (formal_ctrl, formal_wce)
-            if "FALSIFIED" in (formal_ctrl, formal_wce):
-                rec.update(outcome="rejected", reason=f"formal control={formal_ctrl}, WCE={formal_wce}")
-                logger.info("  rejected: %s", rec["reason"])
-            return rec
-
-        jobs = [(i, alt, variant) for i, (alt, variant) in enumerate((a, v) for a in alts for v in variants)]
-        with _stage_pool(inner_jobs) as (pool, cancel):
-            consumed, found = first_accepted(jobs, lambda j: attempt(j, cancel), lambda r: r.get("outcome") == "passed checks",
-                                             executor=pool if inner_jobs > 1 else None, cancel=cancel)
-        attempts.extend(rec for _, rec in consumed)
-        if found is not None:
-            passed_alt = consumed[found][0][1]                     # consumed items are the job tuples (index, candidate, variant)
-            gap = gaps[alts.index(passed_alt)] if passed_alt in alts else []
-            if gap:
-                logger.info("[Attempt] %d skipped candidate(s) between %s and the previous attempt", len(gap), passed_alt.name)
-                jobs2 = [(len(jobs) + i, alt, variant) for i, (alt, variant) in enumerate((a, v) for a in gap for v in variants)]
-                with _stage_pool(inner_jobs) as (pool2, cancel2):
-                    consumed2, found2 = first_accepted(jobs2, lambda j: attempt(j, cancel2), lambda r: r.get("outcome") == "passed checks",
-                                                       executor=pool2 if inner_jobs > 1 else None, cancel=cancel2)
-                attempts.extend(rec for _, rec in consumed2)
-                if found2 is not None:
-                    consumed, found = consumed2, found2
-            rec = consumed[found][1]
-            top_a, map_v, map_j, cone_a = rec["_paths"]
-            shutil.copy(cone_a, approx_cone_v)
-            accepted = finalize(rec, top_a, map_v, map_j, *rec["_formal"])
-        if accepted is None:
-            fallback_reason = (f"none of {len(alts)} cone candidate(s) x {len(variants)} variant(s)"
-                               + (" or PPG depths" if ppgs else "") + " met every threshold (see attempts)") if alts else \
-                              ("no cone candidate met the cone bound with resource savings" + (" and no in-budget PPG depth with savings" if ppgs else ""))
-
+    accepted, fallback_reason, exploration = _explore_stage(
+        bench=bench, bench_work=bench_work, exact_top_v=exact_top_v, exact_code=exact_code, ppgs=ppgs, tr=tr,
+        annotated_files=annotated_files, top_mod=top_mod, cone_v=cone_v, shell_v=shell_v, cone_meta=cone_meta,
+        has_safe_cone=has_safe_cone, quality=quality, estimator=estimator,
+        cone_estimator=cone_estimator or FpgaEstimator(family="xc7", device=FPGA_DEVICE,
+                                                       nodsp=getattr(estimator, "nodsp", False)),
+        exact_res=exact_res, evaluator=evaluator, sim_kw=sim_kw, skip=skip, inner_jobs=inner_jobs,
+        assess=assess, finalize=finalize, attempts=attempts, approx_cone_v=approx_cone_v, app_vectors=vectors,
+        heldout_gate=heldout_violations)
     reg_info: Optional[Dict[str, Any]] = None
     if tr is not None:
         reg_info = {"relaxed_registers": tr["num_registers_relaxed"], "arithmetic_sites": len(tr["sites"]),
                     "sites_behind_registers": len(tr["sites_behind_registers"]), "tried": 0, "accepted": None}
-    if tr and tr["sites_behind_registers"] and not meta_mode:
-        reg_dir = bench_work / "behind_registers"
-        menu = {f"k{k}_{c}": {"k": k, "comp": c} for k in REG_KS for c in ("zero", "mid")}
-        logger.info("[Stage 3c] Truncation behind registers: %d arithmetic site(s) (%d behind a register), %d candidates",
-                    len(tr["sites"]), len(tr["sites_behind_registers"]), len(menu))
-        dl = run_design_level([str(f) for f in annotated_files], top_mod, tr["sites"], menu, str(reg_dir))
-        for name, err in dl["errors"].items():
-            logger.warning("behind-register candidate %s failed: %s", name, err)
-        cands = sorted(dl["written"].items())
-
-        def eval_reg(item: Tuple[str, str], cancel: threading.Event) -> Dict[str, Any]:
-            name, path = item
-            rec = assess(Path(path), f"reg_{name}", "design", reg_dir / f"{name}_mapped.v", reg_dir / f"{name}_mapped.json",
-                         need_savings_first=False, cancel=cancel, key=f"reg_{name}")
-            rec.update(_top=Path(path))
-            return rec
-
-        with _stage_pool(inner_jobs) as (pool, cancel):
-            futs = [pool.submit(eval_reg, it, cancel) for it in cands]
-            reg_recs = [f.result() for f in futs]
-        attempts.extend(reg_recs)
-        reg_info["tried"] = len(reg_recs)
-        passing = sorted((r["lcs"], r["luts"], r["candidate"]) for r in reg_recs if r["err_ok"] and r["savings_ok"])
-        by_name = {r["candidate"]: r for r in reg_recs}
-        best_reg = None
-        for _lcs, _luts, cname in passing:
-            rec = by_name[cname]
-            if accepted is not None and rec["lcs"] >= accepted["res"]["estimated_lcs"]:
-                break                                            # not better than what the cone path already accepted
-            viol = heldout_violations(rec, rec["_top"], "heldout_" + cname)
-            if viol:
-                rec.update(outcome="rejected", reason="held-out stream: " + "; ".join(viol))
-                logger.info("  %s rejected on the held-out stream: %s", cname, "; ".join(viol))
-                continue
-            ctrl = _formal_control(exact_top_v, rec["_top"], cone_meta)
-            if ctrl == "FALSIFIED":
-                rec.update(outcome="rejected", reason="formal control=FALSIFIED")
-                continue
-            best_reg = (rec, ctrl)
-            break
-        if best_reg is not None:
-            rec, ctrl = best_reg
-            nm = rec["candidate"][len("reg_"):]
-            accepted = finalize(rec, rec["_top"], reg_dir / f"{nm}_mapped.v", reg_dir / f"{nm}_mapped.json", ctrl,
-                                "N/A (truncation behind registers; errors measured on application stream)")
-            reg_info["accepted"] = rec["candidate"]
-        else:
-            logger.info("  no behind-register candidate passed every check")
-        if accepted is None and not has_safe_cone:
-            fallback_reason = "no safe cone extracted and no behind-register candidate passed"
 
     for r in attempts:   # drop internal objects before export
         for k in [k for k in r if k.startswith("_")]:
@@ -847,7 +644,7 @@ def run_design(spec: Union[DesignSpec, Dict[str, Any]], estimator: FpgaEstimator
         "top": top_mod,
         "device": part,
         "dsp_inference": not getattr(estimator, "nodsp", False),
-        "engine": "design-space exploration (mealpy)" if meta_mode else "pyALS Candidate Tournament",
+        "engine": "design-space exploration",
         "method": method,
         "fell_back": fell_back,
         "fallback_reason": fallback_reason,
@@ -874,7 +671,6 @@ def run_design(spec: Union[DesignSpec, Dict[str, Any]], estimator: FpgaEstimator
         "quality": q_recs,
         "heldout": heldout,
         "heldout_reason": heldout_reason,
-        "tournament": tournament_rec,
         "exploration": exploration,
         "errors_full": errors_full,
         "through_registers": reg_info,
@@ -885,7 +681,7 @@ def run_design(spec: Union[DesignSpec, Dict[str, Any]], estimator: FpgaEstimator
 
 
 EXPLORE_TRIES = 5          # archive points tried per technique when the synthesized design fails a check (app metric)
-NO_PROOF = "N/A (design-space exploration: no proofs run)"
+NO_CONE_PROOF = "N/A (design-level technique; errors measured on application stream)"
 
 
 def _explore_stage(*, bench, bench_work, exact_top_v, exact_code, ppgs, tr, annotated_files, top_mod, cone_v, shell_v,
@@ -949,7 +745,7 @@ def _explore_stage(*, bench, bench_work, exact_top_v, exact_code, ppgs, tr, anno
                         cone_a, top_a = vdir / "approx_cone.v", vdir / "final_top.v"
                         try:
                             src = Path(row["path"]) if variant == "raw" else \
-                                Tournament(cone_estimator, vdir).remap(Path(row["path"]), out_path=vdir / "remapped_cone.v")
+                                remap(Path(row["path"]), cone_estimator, vdir / "remapped_cone.v")
                             shutil.copy(src, cone_a)
                             _reintegrate(bench, vdir, shell_v, cone_v, cone_a, top_a)
                         except Exception as exc:
@@ -1019,34 +815,25 @@ def _explore_stage(*, bench, bench_work, exact_top_v, exact_code, ppgs, tr, anno
                   else "no synthesized design saved resources" if savings_only
                   else "no synthesized point passed the full-design checks (see exploration)")
         return None, reason, info
-    win = min(passed, key=lambda r: (r["lcs"] + DSP_LC_WEIGHT * r["_res"]["dsps"], r.get("wce") or 0, r["candidate"]))
-    top_a, map_v, map_j, cone_a = win["_paths"]
-    if cone_a is not None:
-        shutil.copy(cone_a, approx_cone_v)
-    info["winner"] = {"technique": win["technique"], "candidate": win["candidate"], "genome": win.get("genome")}
-    acc = finalize(win, top_a, map_v, map_j, NO_PROOF, NO_PROOF)
-    return acc, None, info
-
-
-def _ladder(alts: List[Any], limit: int) -> Tuple[List[Any], List[List[Any]]]:
-    """The candidates to attempt, best (cheapest) first, and the ones skipped between consecutive attempts."""
-    seen, distinct, ties = set(), [], []
-    for a in alts:                       # alternatives are already sorted by cost, luts, error, name
-        key = a.lcs + DSP_LC_WEIGHT * a.dsps
-        (ties if key in seen else distinct).append(a)
-        seen.add(key)
-    n = len(distinct)
-    if n <= limit:
-        return (distinct + ties)[:limit], [[] for _ in range(min(limit, n + len(ties)))]
-    picks = sorted({round(j * (n - 1) / (limit - 1)) for j in range(limit)}) if limit > 1 else [0]
-    chosen = [distinct[i] for i in picks]
-    gaps = [[]] + [distinct[picks[j - 1] + 1:picks[j]] for j in range(1, len(picks))]
-    return chosen, gaps
-
-
-def _spread_attempts(alts: List[Any], limit: int) -> List[Any]:
-    """The candidates to attempt first (see ``_ladder``)."""
-    return _ladder(alts, limit)[0]
+    exact_cone = ex_dir / "main" / "cone" / "exact_cone_clean.v"
+    wce_metric = str(bench["metric"]).upper() == "WCE"
+    passed.sort(key=lambda r: (r["lcs"] + DSP_LC_WEIGHT * r["_res"]["dsps"], r.get("wce") or 0, r["candidate"]))
+    for win in passed:
+        top_a, map_v, map_j, cone_a = win["_paths"]
+        if cone_a is None:
+            ctrl, wce = _formal_control(exact_top_v, top_a, cone_meta), NO_CONE_PROOF
+        else:
+            ctrl, wce = _formal_checks(exact_top_v, top_a, exact_cone if exact_cone.exists() else cone_v, cone_a,
+                                       cone_meta, top_mod, check_wce=wce_metric)
+        if "FALSIFIED" in (ctrl, wce):
+            win.update(outcome="rejected", reason=f"formal control={ctrl}, WCE={wce}")
+            logger.info("  %s: rejected: %s", win["candidate"], win["reason"])
+            continue
+        if cone_a is not None:
+            shutil.copy(cone_a, approx_cone_v)
+        info["winner"] = {"technique": win["technique"], "candidate": win["candidate"], "genome": win.get("genome")}
+        return finalize(win, top_a, map_v, map_j, ctrl, wce), None, info
+    return None, "every design that passed the checks was falsified by a formal proof", info
 
 
 def _resolve_quality(evaluator: Any, bench: Dict[str, Any]) -> QualitySpec:
@@ -1120,54 +907,3 @@ def fmt(v: Any, nd: int = 2) -> str:
             return "inf"
         return f"{v:.{nd}f}"
     return str(v)
-
-
-class GenericEvaluator:
-    """Evaluator for arbitrary designs: seeded random stimulus, error statistics of one relaxed output, no application metric."""
-    _ON = re.compile(r"(^|_)(en|enable|valid|start|ce|run|load)($|_)", re.I)
-    _OFF = re.compile(r"(^|_)(clear|clr|flush|zero|reset|rst)($|_)", re.I)
-
-    def __init__(self, inputs: Sequence[Tuple[str, int]], width: int, n_vectors: int = 1000, seed: int = 1,
-                 signed: bool = False):
-        self.inputs, self.width, self.n_vectors, self.seed, self.signed = list(inputs), width, n_vectors, seed, signed
-
-    def build_stimulus(self, bench_id: str) -> Tuple[List[Dict[str, int]], Dict[str, Any]]:
-        import random
-        rng = random.Random(self.seed)
-        vecs: List[Dict[str, int]] = []
-        for _ in range(self.n_vectors):
-            v = {}
-            for n, w in self.inputs:
-                if w == 1 and self._ON.search(n):
-                    v[n] = int(rng.random() < 0.9)
-                elif w == 1 and self._OFF.search(n):
-                    v[n] = int(rng.random() < 0.05)
-                else:
-                    v[n] = rng.getrandbits(w)
-            vecs.append(v)
-        return vecs, {"note": f"seeded random stimulus ({self.n_vectors} vectors, seed {self.seed})"}
-
-    def error_stats(self, bench_id: str, exact: List[Dict[str, int]], approx: List[Dict[str, int]],
-                    wire: str, skip: int) -> Dict[str, float]:
-        mod, half = 1 << self.width, 1 << (self.width - 1)
-        n = min(len(exact), len(approx))
-        errs, mreds = [], []
-        for e_row, a_row in zip(exact[skip:n], approx[skip:n]):
-            e, a = e_row[wire] % mod, a_row[wire] % mod
-            d = (e - a) % mod
-            d = min(d, mod - d)
-            ref = abs(e - mod if (self.signed and e >= half) else e)
-            errs.append(d)
-            if ref:
-                mreds.append(d / ref)
-        k = len(errs)
-        return {"wce": float(max(errs)) if k else 0.0, "med": sum(errs) / k if k else 0.0,
-                "mred": sum(mreds) / len(mreds) if mreds else 0.0, "er": sum(1 for d in errs if d) / k if k else 0.0,
-                "samples": k, "format": "signed" if self.signed else "unsigned"}
-
-    def app_metrics(self, bench_id: str, vectors: List[Dict[str, int]], exact: List[Dict[str, int]],
-                    approx: List[Dict[str, int]], relax_wire: str = "", skip: int = 0) -> Dict[str, Any]:
-        return {"name": "none", "value": None, "unit": "", "threshold": None, "pass": None}
-
-    def power_vectors(self, bench_id: str, vectors: List[Dict[str, int]]) -> List[Dict[str, int]]:
-        return vectors

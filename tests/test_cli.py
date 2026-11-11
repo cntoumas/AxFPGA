@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from axfpga import flow
-from axfpga.pipeline import GenericEvaluator, _formal_control
+from axfpga.pipeline import _formal_control
 
 from test_formal_control import EXACT, TOP, _module
 
@@ -50,16 +50,6 @@ def test_failed_flow_exits_nonzero(monkeypatch):
     with pytest.raises(SystemExit) as e:
         flow.main(["-i", "a.v"])
     assert e.value.code == 1
-
-
-def test_generic_evaluator_modular_error():
-    ev = GenericEvaluator([("x", 8)], width=8, signed=True)
-    exact = [{"y": 0xFF}, {"y": 10}, {"y": 0}]
-    approx = [{"y": 0x01}, {"y": 14}, {"y": 0}]      # -1 vs 1 wraps to distance 2
-    st = ev.error_stats("t", exact, approx, "y", 0)
-    assert st["wce"] == 4.0 and st["med"] == 2.0 and st["er"] == pytest.approx(2 / 3)
-    vecs, _ = ev.build_stimulus("t")
-    assert vecs == ev.build_stimulus("t")[0] and len(vecs) == ev.n_vectors     # seeded
 
 
 def test_cycle1_control_mismatch_is_falsified_through_pipeline(tmp_path):

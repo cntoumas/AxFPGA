@@ -40,14 +40,6 @@ def test_random_ranges_and_bias():
     assert 0.4 < sum(r["x"] for r in v) / 4000 < 0.6
 
 
-def test_tuning_equals_legacy_generic_evaluator():
-    pl = pytest.importorskip("axfpga.pipeline")
-    for seed in (1, 2026):
-        old, ctx = pl.GenericEvaluator(INPUTS, 8, n_vectors=300, seed=seed).build_stimulus("x")
-        new, nctx = random_vectors(INPUTS, 300, seed, "tuning")
-        assert old == new and ctx["note"] == nctx["note"]
-
-
 def test_load_hex(tmp_path):
     p = tmp_path / "s.hex"
     p.write_text("# header\n01 ffff\n\n  1FF 0010 // tail\nAB 0\n")

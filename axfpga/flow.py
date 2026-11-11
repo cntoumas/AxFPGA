@@ -128,7 +128,7 @@ class AxcFlow:
                           seed=self.seed)
         work = self.output_dir / "work"
         est = FpgaEstimator(family=self.fpga_family, device=self.fpga_device, nodsp=self.fpga_nodsp)
-        result = run_design(spec, est, work_dir=work, evaluator=None, tournament_estimator=est)
+        result = run_design(spec, est, min(8, os.cpu_count() or 1), work_dir=work, evaluator=None, cone_estimator=est)
         result["device"] = self.fpga_device
         # Schema-valid record list (docs/schema/result.schema.json is an array of results)
         (self.output_dir / "result.json").write_text(json.dumps([result], indent=2, default=str), encoding="utf-8")

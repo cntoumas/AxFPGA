@@ -46,8 +46,6 @@ include = ["axfpga*"]
 
 [project.scripts]
 axfpga = "axfpga.flow:main"
-axfpga-sweep = "axfpga.sweep:main"
-axfpga-budget = "axfpga.budgeter:main"
 axfpga-cone = "axfpga.cone_extractor:main"
 axfpga-sdc = "axfpga.sdc_generator:main"
 axfpga-yosys = "axfpga.yosys_cli:main"

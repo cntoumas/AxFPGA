@@ -5,29 +5,23 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence
 
 from axfpga.explore import lutnet
 from axfpga.explore.search import BUDGET_FE, BUDGET_S, DEFAULT_ALGORITHM, Exploration
-from axfpga.explore.techniques import (CatalogTechnique, LutTechnique, PpgDesignTechnique, RegTechnique,
-                                       SiteOpsTechnique, Technique)
+from axfpga.explore.techniques import CatalogTechnique, LutTechnique, SiteOpsTechnique, Technique
 
 logger = logging.getLogger("axfpga.explore")
 
-CATALOG_FAMILIES = (
-    ("loa_cone", r"pyALS_loa_", "lower-part OR adder over the whole cone (one depth)"),
-    ("ppg_cone", r"pyALS_ppg_", "partial-product truncation over the whole cone (one depth)"),
-    ("compressors", r"pyALS_comp", "approximate LUT6_2 4:2 / 5:3 compressors over the whole cone"),
-    ("nibble_cone", r"nibble", "4-bit aligned carry truncation over the whole cone"),
-    ("pyals_prune", r"prune_lut_|cum_prune_", "LUT pruning to constant 0 (single and cumulative)"),
-    ("out_prune", r"out_prune_", "output-bit pruning of the relaxed bus"),
-    ("pyals_catalog", r"pyALS_", "pyALS catalog rewrite of every LUT (distance / input dropping)"),
-)
+CATALOG_FAMILIES = {
+    "pyals_catalog": "pyALS catalog rewrite of every LUT (distance / input dropping)",
+    "pyals_prune": "LUT pruning to constant 0 (single and cumulative)",
+    "out_prune": "output-bit pruning of the relaxed bus",
+}
 
 
 def algorithm_from_env() -> str:
@@ -75,7 +69,7 @@ def cone_techniques(ev: Any, cone_v: Path, meta_json: Optional[Path], work: Path
                 techs.append(LutTechnique(net, FpgaCatalogCache(str(DEFAULT_CATALOG_PATH))))
         except Exception as exc:
             logger.warning("LUT technique unavailable: %s", exc)
-    fams = [f for f in CATALOG_FAMILIES if want(f[0])]
+    fams = [f for f in CATALOG_FAMILIES if want(f)]
     if fams:
         try:
             from axfpga.pyals_bridge import PyAlsBridge
@@ -84,12 +78,10 @@ def cone_techniques(ev: Any, cone_v: Path, meta_json: Optional[Path], work: Path
         except Exception as exc:
             logger.warning("whole-cone catalog failed: %s", exc)
             cands = []
-        taken = set()
-        for fam, pat, descr in fams:
-            mine = [(c["name"], Path(c["path"])) for c in cands if c["name"] not in taken and re.search(pat, c["name"])]
-            taken.update(n for n, _ in mine)
+        for fam in fams:
+            mine = sorted((c["name"], Path(c["path"])) for c in cands if c.get("family") == fam)
             if mine:
-                techs.append(CatalogTechnique(fam, descr, sorted(mine)))
+                techs.append(CatalogTechnique(fam, CATALOG_FAMILIES[fam], mine))
     return techs
 
 

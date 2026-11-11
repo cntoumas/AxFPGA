@@ -3,8 +3,7 @@ import os
 import pytest
 
 os.environ.setdefault("AXFPGA_NO_CACHE", "1")
-# Pipeline tests written for the Tournament flow keep it; tests of the design-space exploration set AXFPGA_SEARCH=meta.
-os.environ.setdefault("AXFPGA_SEARCH", "tournament")
+os.environ.setdefault("AXFPGA_BUDGET_FE", "24")      # small search budget for end-to-end tests
 
 
 @pytest.fixture

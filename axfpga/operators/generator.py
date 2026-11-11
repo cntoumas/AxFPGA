@@ -1,14 +1,13 @@
-"""Tournament generator for the RTL-level operators (axfpga.operators.core) with greedy stacking."""
+"""Candidate menus for the RTL-level operators (axfpga.operators.core)."""
 
 from __future__ import annotations
 
 import json
 import logging
-import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence
 
 logger = logging.getLogger("axfpga.operators")
 
@@ -18,9 +17,6 @@ OUT_KS = (1, 2, 3, 4, 5, 6, 8)
 STEP_KS = (1, 2, 3, 4, 5, 6, 8, 10, 12, 16)      # the depths a greedy step moves through
 MAX_SITES = 16                                   # sites per design that take part (largest first)
 SINGLE_SITES = 6                                 # sites that get single-site candidates
-REFINE_EVALS = 24
-REFINE_EVALS_LARGE = 12                          # cones above LARGE_LCS: one synthesis costs tens of seconds
-LARGE_LCS = 2000
 
 
 def run_operators(cone: Path, module: str, out_wire: Optional[str], genomes: Dict[str, Dict[str, Any]],
@@ -96,94 +92,3 @@ def neighbours(genome: Dict[str, Dict[str, Any]], sites: Sequence[Dict[str, Any]
             g[s["id"]] = {"k": k, "comp": comp}
             out[f"{s['id']}|k{k}|{comp}"] = g
     return out
-
-
-class OperatorGenerator:
-    """Callable Tournament generator: ``gen(iface, work_dir, bound) -> candidates``; ``gen.refine(...)`` stacks."""
-
-    def __init__(self, max_sites: int = MAX_SITES, enabled: bool = True, comps: Sequence[str] = ("zero", "mid", "max"),
-                 stacking: bool = True):
-        self.max_sites = max_sites
-        self.enabled = enabled
-        self.comps = tuple(comps)          # correction constants offered: ("zero",) is plain truncation (ablation)
-        self.stacking = stacking           # False: single-gene candidates only (no "all sites" menu, no greedy stage)
-        self.sites: List[Dict[str, Any]] = []
-        self.genomes: Dict[str, Dict[str, Any]] = {}
-
-    @classmethod
-    def from_env(cls) -> "OperatorGenerator":
-        """AXFPGA_OPS: ``all`` (default), ``nocomp`` (plain truncation), ``nostack`` (no stacking), ``off``."""
-        mode = os.environ.get("AXFPGA_OPS", "all").strip().lower()
-        if mode == "off":
-            return cls(enabled=False)
-        if mode == "nocomp":
-            return cls(comps=("zero",))
-        if mode == "nostack":
-            return cls(stacking=False)
-        if mode == "nocomp-nostack":
-            return cls(comps=("zero",), stacking=False)
-        if mode != "all":
-            raise ValueError(f"AXFPGA_OPS={mode!r}: expected all, nocomp, nostack, nocomp-nostack or off")
-        return cls()
-
-    def __repr__(self) -> str:
-        return "OperatorGenerator()"
-
-    def __call__(self, iface: Dict[str, Any], work_dir: Path, bound: float) -> List[Dict[str, Any]]:
-        if not self.enabled:
-            return []
-        cone = Path(iface["exact_netlist"])
-        out_wire = iface.get("relaxed_output")
-        odir = Path(work_dir) / "operators"
-        first = run_operators(cone, iface["module_name"], out_wire, {}, odir, want_sites=True)
-        self.sites = first["sites"]
-        menu = build_menu(self.sites, self.max_sites, self.comps, self.stacking)
-        res = run_operators(cone, iface["module_name"], out_wire, menu, odir)
-        for name, err in res["errors"].items():
-            logger.warning("operator candidate %s failed: %s", name, err)
-        self.genomes = {n: menu[n] for n in res["written"]}
-        return [{"name": f"op_{n}", "path": Path(p), "strategy": "operators", "genome": menu[n]}
-                for n, p in sorted(res["written"].items())]
-
-    def refine(self, iface: Dict[str, Any], work_dir: Path, bound: float, valid: List[Dict[str, Any]],
-               score_many: Callable[[Sequence[Dict[str, Any]]], List[Optional[Dict[str, Any]]]], base_lcs: int) -> List[Dict[str, Any]]:
-        """Greedy stacking from the cheapest operator candidate. ``score_many`` evaluates candidates (the Tournament's"""
-        if not self.enabled or not self.stacking or not self.sites:
-            return []
-        starts = [v for v in valid if "genome" in v and v["lcs"] < base_lcs]
-        if not starts:
-            return []
-        cur = min(starts, key=lambda v: (v["lcs"], v["error"], v["name"]))
-        budget = REFINE_EVALS_LARGE if base_lcs > LARGE_LCS else REFINE_EVALS
-        cone, out_wire = Path(iface["exact_netlist"]), iface.get("relaxed_output")
-        odir = Path(work_dir) / "operators"
-        found: List[Dict[str, Any]] = []
-        tried = set()
-        step = 0
-        while budget > 0:
-            nbrs = {n: g for n, g in neighbours(cur["genome"], self.sites, self.comps).items()
-                    if json.dumps(g, sort_keys=True) not in tried}
-            if not nbrs:
-                break
-            # name each neighbour by its position so the files do not collide across rounds
-            named = {f"stk{step}_{i:02d}": g for i, (_, g) in enumerate(sorted(nbrs.items()))}
-            res = run_operators(cone, iface["module_name"], out_wire, named, odir)
-            batch = [(name, g) for name, g in named.items() if name in res["written"]][:budget]
-            for _, g in batch:
-                tried.add(json.dumps(g, sort_keys=True))
-            budget -= len(batch)
-            recs = score_many([{"name": f"op_{name}", "path": Path(res["written"][name]), "strategy": "operators", "genome": g}
-                               for name, g in batch])
-            best = None
-            for rec in recs:
-                if rec is None:
-                    continue
-                found.append(rec)
-                if rec["lcs"] < cur["lcs"] and (best is None or (rec["lcs"], rec["error"], rec["name"]) < (best["lcs"], best["error"], best["name"])):
-                    best = rec
-            if best is None:
-                break
-            logger.info("operator stacking step %d: cone LC %d -> %d (error %.4g)", step, cur["lcs"], best["lcs"], best["error"])
-            cur = best
-            step += 1
-        return found

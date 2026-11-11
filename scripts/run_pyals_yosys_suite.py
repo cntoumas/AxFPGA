@@ -23,8 +23,7 @@ from axfpga.certification import Certification, result_tier
 from axfpga.estimator import FpgaEstimator
 from axfpga.config import axbench_root
 from axfpga import cache
-from axfpga.pipeline import (CONE_VARIANTS, F_CLK_MHZ, FPGA_DEVICE, FPGA_PART, MAX_ATTEMPTS, MAX_ATTEMPTS_SMALL, ATTEMPT_SMALL_LCS, MAX_PPG_EVALS,  # noqa: F401
-                             DesignSpec, fmt as _fmt, run_design)
+from axfpga.pipeline import CONE_VARIANTS, F_CLK_MHZ, FPGA_DEVICE, FPGA_PART, DesignSpec, fmt as _fmt, run_design  # noqa: F401
 from axfpga.quality import QualitySpec
 
 logging.basicConfig(
@@ -453,7 +452,7 @@ def export_results(results: List[Dict[str, Any]], out_dir: Path) -> None:
         "# AxFPGA AxBench Evaluation: Zybo Z7-10 (xc7z010clg400-1)",
         "",
         f"Synthesis: Yosys `synth_xilinx -family xc7 -flatten -noiopad{'' if dsp_on else ' -nodsp'}` ({dsp_text}). "
-        "Approximation: pyALS Candidate Tournament. LC = LUT + 2 x CARRY4. "
+        "Approximation: design-space exploration of the Cone. LC = LUT + 2 x CARRY4. "
         "Utilization % is relative to the xc7z010 (17,600 LUT, 35,200 FF, 80 DSP48E1, 60 BRAM36)"
         + (f"; designs marked [xc7z020] are larger than the xc7z010 and relative to the xc7z020 "
            f"(53,200 LUT, 106,400 FF, 220 DSP48E1, 140 BRAM36): {', '.join(big)}." if big else "."),
@@ -495,9 +494,8 @@ def export_results(results: List[Dict[str, Any]], out_dir: Path) -> None:
            "(two's complement / sign-magnitude, LSB units). Limits are the axc_quality constraints of each design (benchmarks/axbench/annotations.py). "
            "Every reported approximation satisfies all of them (typically WCE, MED, MRED and the application threshold), "
            "intact control outputs, and no FALSIFIED formal proof. "
-           "Designs with array multipliers first try design-level partial-product pruning (largest in-budget anti-diagonal depth, "
-           f"binary search, {MAX_PPG_EVALS} steps max); otherwise cone candidates are tried cheapest first (up to {MAX_ATTEMPTS}, or {MAX_ATTEMPTS_SMALL} for designs of at most {ATTEMPT_SMALL_LCS} LC, each "
-           f"reintegrated as {' then '.join(CONE_VARIANTS)}). If none passes, the exact design is reported.", "",
+           "The search proposes designs; the cheapest ones are synthesized and checked on the whole design, "
+           f"each reintegrated as {' then '.join(CONE_VARIANTS)}. If none passes, the exact design is reported.", "",
            "| Benchmark | WCE (limit) | WCE % of full scale | WCE % of limit | MED (limit) | MRED % (limit) | ER | Formal control | Formal WCE |",
            "|:--|--:|--:|--:|--:|--:|--:|:--|:--|"]
     for r in results:

@@ -2,20 +2,12 @@
 
 from __future__ import annotations
 
-import copy
-import json
 import logging
-import os
 import re
-import shutil
-import subprocess
-import sys
 import tempfile
-import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
-import numpy as np
 from pyosys import libyosys as ys
 
 from axfpga.pyals_ext import FpgaCatalogCache
@@ -55,53 +47,12 @@ class PyAlsBridge:
         self.cut_size = cut_size
         self.cache = FpgaCatalogCache(str(self.catalog_db))
 
-    def __call__(self, iface: Dict[str, Any], work_dir: Path, bound: float) -> List[Dict[str, Any]]:
-        """Tournament Generator adapter."""
-        return self.generate_catalog_candidates(bound=bound, exact_cone_path=iface.get("exact_netlist"))
-
-    def _parse_cone_interface(self) -> Dict[str, Any]:
-        """Extract module name, ports, widths, and relaxed signal info."""
-        return parse_cone_interface(self.cone_vlog, self.meta_json)
-
     def generate_catalog_candidates(self, bound: float, exact_cone_path: Optional[str | Path] = None) -> List[Dict[str, Any]]:
         """Map cone to 4-LUT network and generate approximate candidate netlists from lut_catalog.db."""
-        iface = self._parse_cone_interface()
+        iface = parse_cone_interface(self.cone_vlog, self.meta_json)
         top_name = iface["module_name"]
         candidates: List[Dict[str, Any]] = []
         cone_src = Path(exact_cone_path) if exact_cone_path and Path(exact_cone_path).exists() else self.cone_vlog
-        raw_cone_content = cone_src.read_text(encoding="utf-8") if cone_src.exists() else ""
-
-        # Plan 2 (Pillar 1): Structural / Behavioral LOA candidates
-        try:
-            from axfpga.alu_splitter import AluSplitter
-            loa_cands = AluSplitter.generate_loa_candidates(
-                cone_content=raw_cone_content,
-                iface=iface,
-                bound=bound,
-                work_dir=self.work_dir,
-            )
-            if loa_cands:
-                candidates.extend(loa_cands)
-                logger.info("Generated %d LOA adder/subtractor candidates", len(loa_cands))
-        except Exception as exc:
-            logger.warning("Could not generate LOA candidates: %s", exc)
-
-        # Plan 2 (Pillar 2): Wallace Multiplier PPG matrix truncation candidates
-        try:
-            from axfpga.ppg_pruner import PpgPruner
-            pruner = PpgPruner(work_dir=self.work_dir)
-            ppg_cands = pruner.generate_candidates(
-                cone_content=raw_cone_content,
-                bound=bound,
-                out_dir=self.work_dir,
-                top_module=top_name,
-            )
-            if ppg_cands:
-                candidates.extend(ppg_cands)
-                logger.info("Generated %d PPG multiplier pruner candidates", len(ppg_cands))
-        except Exception as exc:
-            logger.warning("Could not generate PPG pruner candidates: %s", exc)
-
         from axfpga.alu_splitter import AluSplitter
         design = ys.Design()
         lut_netlist = self.work_dir / "exact_lut_cone.v"
@@ -126,7 +77,6 @@ class PyAlsBridge:
         lut_assign_pat = re.compile(
             r"assign\s+([A-Za-z0-9_\[\]\\]+)\s*=\s*(\d+)'h([0-9a-fA-F]+)\s*>>\s*\{([^}]+)\};"
         )
-        # Pattern B: \$lut #( .LUT(16'b...), .WIDTH(4) ) cell ( ... );
         lut_cell_pat = re.compile(
             r"\\?\$lut\s*#\(\s*\.LUT\((\d+)'b([01]+)\),\s*\.WIDTH\((\d+)\)\s*\)\s*(\S+)\s*\((.*?)\);",
             re.DOTALL,
@@ -168,14 +118,15 @@ class PyAlsBridge:
                     "name": f"pyALS_input_drop_dist{dist}",
                     "path": cand_v,
                     "strategy": "pyals",
+                    "family": "pyals_catalog",
                     "distance": dist,
                     "replaced_luts": num_replaced,
                     "input_dropping": True,
                 })
-                logger.info("Generated Phase 1.2 Input-Dropping candidate 'pyALS_input_drop_dist%d' with %d rewritten LUTs",
+                logger.info("Generated input-dropping candidate 'pyALS_input_drop_dist%d' with %d rewritten LUTs",
                             dist, num_replaced)
 
-        # Phase 1.2b: Targeted LSB input-dropping rewrites (only lowest k LUTs)
+        # input dropping on the lowest k LUTs only
         for k in [1, 2, 3, 4]:
             if k <= len(assign_matches):
                 for dist in [1, 2]:
@@ -202,6 +153,7 @@ class PyAlsBridge:
                             "name": f"pyALS_lsb_drop_{k}_dist{dist}",
                             "path": cand_v,
                             "strategy": "pyals",
+                            "family": "pyals_catalog",
                             "distance": dist,
                             "replaced_luts": num_replaced,
                         })
@@ -231,27 +183,13 @@ class PyAlsBridge:
                     "name": f"pyALS_cell_input_drop_dist{dist}",
                     "path": cand_v,
                     "strategy": "pyals",
+                    "family": "pyals_catalog",
                     "distance": dist,
                     "replaced_luts": num_replaced,
                     "input_dropping": True,
                 })
 
-        carry_ci_pat = re.compile(r"(\.CI\s*\(\s*)carry_lsb_\d+\[\d+\](\s*\))")
-        if carry_ci_pat.search(content):
-            trunc_content = carry_ci_pat.sub(r"\g<1>1'b0\g<2>", content)
-            cand_ci_v = self.work_dir / "cand_pyals_nibble_trunc_4b.v"
-            cand_ci_v.write_text(trunc_content, encoding="utf-8")
-            candidates.append({
-                "name": "pyALS_nibble_trunc_4b",
-                "path": cand_ci_v,
-                "strategy": "pyals",
-                "distance": 4,
-                "replaced_luts": 1,
-                "carry_truncation": True,
-            })
-            logger.info("Generated Phase 1.1 Nibble-Aligned Carry Truncation candidate 'pyALS_nibble_trunc_4b'")
-
-        # 1. Standard Distance-k rewrites (Pattern A)
+        # distance-k rewrites of assign-style LUTs
         for dist in [1, 2, 3, 4]:
             mod_content = content
             num_replaced = 0
@@ -279,12 +217,13 @@ class PyAlsBridge:
                     "name": f"pyALS_dist{dist}",
                     "path": cand_v,
                     "strategy": "pyals",
+                    "family": "pyals_catalog",
                     "distance": dist,
                     "replaced_luts": num_replaced,
                 })
                 logger.info("Generated pyALS candidate 'pyALS_dist%d' with %d rewritten LUTs", dist, num_replaced)
 
-        # 2. Process Pattern B: \$lut cell instances
+        # distance-k rewrites of $lut cells
         for dist in [1, 2, 3, 4]:
             mod_content = content
             num_replaced = 0
@@ -309,11 +248,12 @@ class PyAlsBridge:
                     "name": f"pyALS_cell_dist{dist}",
                     "path": cand_v,
                     "strategy": "pyals",
+                    "family": "pyals_catalog",
                     "distance": dist,
                     "replaced_luts": num_replaced,
                 })
 
-        # 3. Candidate: Zero/Pruning on lower-weight individual LUTs
+        # single low-weight LUT forced to 0
         for i, match in enumerate(assign_matches[:min(len(assign_matches), 4)]):
             wire_name = match.group(1)
             width_bits = int(match.group(2))
@@ -327,11 +267,12 @@ class PyAlsBridge:
                 "name": f"pyALS_prune_lut_{i}",
                 "path": cand_zero_v,
                 "strategy": "pyals",
+                "family": "pyals_prune",
                 "distance": 1,
                 "replaced_luts": 1,
             })
 
-        # 4. Candidate: Cumulative pruning of lower-weight LUTs
+        # cumulative pruning of low-weight LUTs
         cum_code = content
         for k in range(1, min(len(assign_matches) + 1, 9)):
             m = assign_matches[k - 1]
@@ -347,11 +288,12 @@ class PyAlsBridge:
                 "name": f"pyALS_cum_prune_{k}",
                 "path": cand_cum_v,
                 "strategy": "pyals",
+                "family": "pyals_prune",
                 "distance": k,
                 "replaced_luts": k,
             })
 
-        # 5. Candidate: Output bit-level pruning for multi-bit relaxed outputs
+        # low output bits of the relaxed bus forced to 0
         rel_out = iface.get("relaxed_output")
         if rel_out:
             for k in [1, 2, 3, 4, 6, 8]:
@@ -370,20 +312,9 @@ class PyAlsBridge:
                         "name": f"pyALS_out_prune_{k}b",
                         "path": cand_out_v,
                         "strategy": "pyals",
+                        "family": "out_prune",
                         "distance": k,
                         "replaced_luts": replaced,
                     })
-
-        # 6. Candidate: Single-LUT6 4:2 and 5:3 / 5:2 compressor rewriting
-        from axfpga.compressors import generate_compressor_candidates
-        try:
-            comp_cands = generate_compressor_candidates(
-                cone_content=content,
-                iface=iface,
-                work_dir=self.work_dir,
-            )
-            candidates.extend(comp_cands)
-        except Exception as exc:
-            logger.warning("Could not generate compressor candidates: %s", exc)
 
         return candidates

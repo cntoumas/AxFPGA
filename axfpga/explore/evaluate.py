@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import itertools
-import json
 import logging
 import math
 import random
@@ -17,8 +15,9 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from axfpga import cache
 from axfpga.cone_interface import parse_cone_interface
-from axfpga.config import xilinx_cells_sim
+from axfpga.config import xilinx_cells_sim, yosys_cmd
 from axfpga.estimator import FpgaEstimator
 
 logger = logging.getLogger("axfpga.explore")
@@ -27,7 +26,7 @@ EXHAUSTIVE_BITS = 16
 SAMPLES = 4096
 SEED = 20261106
 DSP_LC_WEIGHT = 20
-# Candidates that instantiate Xilinx primitives (compressors: LUT6_2) need the Yosys simulation models to compile.
+# candidates that instantiate Xilinx primitives need the Yosys simulation models to compile
 _XILINX_PRIM = re.compile(r"\b(LUT[1-6](?:_2)?|CARRY4|MUXF[78]|FDRE|FDSE|FDCE|FDPE|DSP48E1)\s*(#|\w+\s*\()")
 LOWER_METRICS = ("wce", "med", "mred", "er", "rmse")
 
@@ -71,6 +70,67 @@ def violations(errs: Dict[str, float], limits: Dict[str, float]) -> Tuple[List[s
     return msgs, total
 
 
+
+def write_exact_cone(iface: Dict[str, Any], work_dir: Path) -> Path:
+    """Write the exact Cone, tying floating relaxed-bus bits to their auxiliary ports."""
+    exact_v = Path(work_dir) / "exact_cone_clean.v"
+    text = iface["raw_content"]
+    rel = iface.get("relaxed_output")
+    outputs = iface.get("outputs", {})
+
+    def fid(name: str) -> str:
+        return f"{name} " if name.startswith("\\") and not name.endswith(" ") else name
+
+    def tie(dst: str, raw: str, bit: int, src: str) -> None:
+        nonlocal text
+        if f"assign {dst}[{bit}]" not in text and f"assign {raw} [{bit}]" not in text:
+            text = text.replace("endmodule", f"  assign {dst}[{bit}] = {src};\nendmodule")
+
+    if rel and rel in outputs:
+        info = outputs[rel]
+        lsb = info.get("lsb", 0)
+        msb = info.get("msb", info["width"] - 1)
+        rel_id, clean_rel = fid(rel), rel.lower().lstrip("\\")
+        for name, o in outputs.items():
+            if name == rel:
+                continue
+            low, out_id = name.lower(), fid(name)
+            if o["width"] == 1 and ("po" in low or "p0" in low):
+                tie(rel_id, rel, lsb, out_id)
+            elif o["width"] == 1 and any(t in low for t in ("go", "g0", "cout", "co")):
+                tie(rel_id, rel, msb, out_id)
+            elif low.endswith(f".{clean_rel}") or low == clean_rel:
+                for b in range(lsb, msb + 1):
+                    tie(rel_id, rel, b, f"{out_id}[{b}]")
+                    tie(out_id, name, b, f"{rel_id}[{b}]")
+    exact_v.write_text(text, encoding="utf-8")
+    return exact_v
+
+
+def remap(netlist: Path, estimator: FpgaEstimator, out_path: Path) -> Path:
+    """Xilinx 7-series re-mapping of a Cone netlist; returns the input path when the pass fails."""
+    out_path = Path(out_path)
+    nodsp = bool(getattr(estimator, "nodsp", False))
+    ckey = cache.make_key("remap", [netlist], family=estimator.family, nodsp=nodsp)
+    hit = cache.load("remap", ckey)
+    if hit is not None:
+        if hit[0] == "ok" and cache.restore(hit[1], "remap.v", out_path):
+            return out_path
+        if hit[0] == "unchanged":
+            return Path(netlist)
+    cmd = (f"read_verilog -sv {netlist}; hierarchy -check -auto-top; opt_clean -purge; "
+           f"opt -mux_undef -mux_bool -undriven -fine; "
+           f"synth_xilinx -family {estimator.family} -noiopad {'-nodsp ' if nodsp else ''}-run begin:check; "
+           f"opt_clean -purge; write_verilog -noattr {out_path}")
+    res = subprocess.run(yosys_cmd() + ["-q", "-p", cmd], capture_output=True, text=True)
+    if res.returncode == 0 and out_path.exists():
+        cache.save("remap", ckey, "ok", {"remap.v": out_path})
+        return out_path
+    if res.returncode != 0:
+        cache.save("remap", ckey, "unchanged")
+    return Path(netlist)
+
+
 class ConeEvaluator:
     """Error and cost of candidate cones against one exact cone."""
 
@@ -82,8 +142,7 @@ class ConeEvaluator:
         self.iface = parse_cone_interface(cone_v, meta_json)
         self.top = self.iface["module_name"]
         if exact_v is None:
-            from axfpga.tournament import Tournament
-            exact_v = Tournament(estimator, self.work)._write_exact_cone(self.iface)
+            exact_v = write_exact_cone(self.iface, self.work)
         self.exact_v = Path(exact_v)
         self.estimator = estimator
         self.limits = {k: v for k, v in limits.items() if v is not None}

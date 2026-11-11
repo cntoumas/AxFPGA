@@ -68,25 +68,14 @@ def test_fpga_estimator_comparison(sample_adder_vlog: Path, sample_approx_adder_
     assert cmp_res["lc_reduction_pct"] >= 0.0
 
 
-def test_lut6_compressor_mapping(tmp_path: Path):
-    from axfpga.compressors import get_compressor_definitions
-    comp_defs = get_compressor_definitions()
-    vlog_content = f"""
-{comp_defs}
-
+def test_lut6_2_cells_are_counted_as_luts(tmp_path: Path):
+    vlog_content = """
 module test_comp_top(
     input  wire a, b, c, d, cin,
-    output wire sum42, carry42,
-    output wire sum53, carry53
+    output wire s0, c0, s1, c1
 );
-    lut6_compressor_4_2 comp42 (
-        .x1(a), .x2(b), .x3(c), .x4(d), .cin(cin),
-        .sum(sum42), .carry(carry42)
-    );
-    lut6_approx_compressor_5_3 comp53 (
-        .x1(a), .x2(b), .x3(c), .x4(d), .x5(cin),
-        .sum(sum53), .carry(carry53)
-    );
+    LUT6_2 #(.INIT(64'h6996966996696996)) l0 (.O6(s0), .O5(c0), .I0(a), .I1(b), .I2(c), .I3(d), .I4(cin), .I5(1'b1));
+    LUT6_2 #(.INIT(64'hE8E8E8E896969696)) l1 (.O6(s1), .O5(c1), .I0(a), .I1(b), .I2(c), .I3(d), .I4(cin), .I5(1'b1));
 endmodule
 """
     vlog_file = tmp_path / "test_comp_top.v"
@@ -98,7 +87,7 @@ endmodule
     assert "LUT6_2" in res["luts_by_type"]
     assert res["luts_by_type"]["LUT6_2"] == 2
     assert res["total_luts"] == 2
-    assert res["carry4"] == 0  # Compressors require 0 CARRY4s
+    assert res["carry4"] == 0
 
 
 def test_fpga_dsp_inference(tmp_path: Path):
