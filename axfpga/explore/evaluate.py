@@ -16,6 +16,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from axfpga import cache
+from axfpga.acceptance import cost
+from axfpga.activity_power import estimate_dynamic_power, run_vector_sim
 from axfpga.cone_interface import parse_cone_interface
 from axfpga.config import xilinx_cells_sim, yosys_cmd
 from axfpga.estimator import FpgaEstimator
@@ -25,7 +27,8 @@ logger = logging.getLogger("axfpga.explore")
 EXHAUSTIVE_BITS = 16
 SAMPLES = 4096
 SEED = 20261106
-DSP_LC_WEIGHT = 20
+POWER_VECTORS = 256
+OBJECTIVES = ("cost", "power_mw", "depth")      # all minimized
 # candidates that instantiate Xilinx primitives need the Yosys simulation models to compile
 _XILINX_PRIM = re.compile(r"\b(LUT[1-6](?:_2)?|CARRY4|MUXF[78]|FDRE|FDSE|FDCE|FDPE|DSP48E1)\s*(#|\w+\s*\()")
 LOWER_METRICS = ("wce", "med", "mred", "er", "rmse")
@@ -162,11 +165,55 @@ class ConeEvaluator:
         self._memo: Dict[str, Dict[str, Any]] = {}
         self._lock = threading.Lock()
         self.evals = 0
-        self.base = estimator.evaluate_netlist(self.exact_v, top_module=self.top)
-        self.base_cost = self.base["estimated_lcs"] + DSP_LC_WEIGHT * self.base["dsps"]
+        rnd = random.Random(seed + 1)
+        self.power_vectors = [{self._port(n): rnd.getrandbits(w) for n, w in self.inputs} for _ in range(POWER_VECTORS)]
+        self.power_failures = 0
+        self.base = self._cost(self.exact_v, "exact")
+        self.base_cost = self.base["cost"]
+        self.base_objectives = self.objectives(self.base)
         self.exact_vals = self._simulate(self.exact_v, "exact")
         if self.exact_vals is None:
             raise RuntimeError("exact cone does not simulate")
+
+    # ------------------------------------------------------------------ cost, power, depth
+    @staticmethod
+    def _port(name: str) -> str:
+        return name.lstrip("\\").strip()
+
+    def _cost(self, cand_v: Path, tag: str) -> Dict[str, Any]:
+        """Logic Cells, logic depth and activity power of one netlist after synth_xilinx."""
+        mdir = self.work / "map"
+        mdir.mkdir(exist_ok=True)
+        uid = hashlib.sha1(f"{tag}{cand_v}{time.time_ns()}{threading.get_ident()}".encode()).hexdigest()[:12]
+        map_v, map_j = mdir / f"{uid}.v", mdir / f"{uid}.json"
+        try:
+            c = self.estimator.evaluate_netlist(Path(cand_v), top_module=self.top, out_mapped_vlog=map_v,
+                                                out_mapped_json=map_j)
+            rec = {"lcs": c["estimated_lcs"], "luts": c["total_luts"], "dsps": c["dsps"], "carry4": c["carry4"],
+                   "cost": cost(c), "depth": int(c.get("logic_levels") or 0),
+                   "power_mw": None}
+            try:
+                outs = [(self._port(n), i["width"]) for n, i in self.iface["outputs"].items()]
+                ps = run_vector_sim([map_v], top=self.top, inputs=[(self._port(n), w) for n, w in self.inputs],
+                                    outputs=outs, vectors=self.power_vectors, work_dir=mdir, vcd=True, tag=f"p{uid}")
+                rec["power_mw"] = estimate_dynamic_power(map_j, self.top, ps["vcd"], ps["cycles"])["dynamic_power_mw"]
+            except Exception as exc:
+                with self._lock:
+                    self.power_failures += 1
+                    if self.power_failures == 1:
+                        logger.warning("cone power estimate failed (%s); such points get no power credit", str(exc)[:200])
+            return rec
+        finally:
+            for f in mdir.glob(f"*{uid}*"):
+                f.unlink(missing_ok=True)
+
+    def objectives(self, rec: Dict[str, Any]) -> Tuple[float, float, float]:
+        """(cost, power, depth) of a synthesized point; a missing power estimate counts as the exact Cone's."""
+        base = getattr(self, "base", rec)
+        power = rec.get("power_mw")
+        if power is None:
+            power = base.get("power_mw") or 0.0
+        return float(rec["cost"]), float(power), float(rec.get("depth") or 0)
 
     # ------------------------------------------------------------------ stimulus / simulation
     def _write_stimulus(self, seed: int) -> None:
@@ -279,9 +326,7 @@ endmodule
                    "cost": None, "lcs": None, "luts": None, "dsps": None, "carry4": None}
             if not msgs or synth_infeasible:
                 try:
-                    c = self.estimator.evaluate_netlist(Path(cand_v), top_module=self.top)
-                    rec.update(lcs=c["estimated_lcs"], luts=c["total_luts"], dsps=c["dsps"], carry4=c["carry4"],
-                               cost=c["estimated_lcs"] + DSP_LC_WEIGHT * c["dsps"])
+                    rec.update(self._cost(Path(cand_v), "cand"))
                 except Exception as exc:
                     rec.update(ok=False, feasible=False, violations=[f"synthesis failed: {exc}"[:200]], violation=1e6)
         rec["key"] = key
@@ -292,7 +337,8 @@ endmodule
         return dict(rec, cached=False)
 
     def fitness(self, rec: Dict[str, Any]) -> float:
-        """Objective value (minimized): cost when feasible, else the exact cost inflated by the violation."""
+        """Scalar for single-objective baselines: mean of the objectives relative to the exact Cone, in cost units."""
         if rec.get("feasible") and rec.get("cost") is not None:
-            return float(rec["cost"])
+            rel = [o / b if b > 0 else 1.0 for o, b in zip(self.objectives(rec), self.base_objectives)]
+            return float(self.base_cost) * sum(rel) / len(rel)
         return float(self.base_cost) * (2.0 + min(rec.get("violation", 1e6), 1e3))

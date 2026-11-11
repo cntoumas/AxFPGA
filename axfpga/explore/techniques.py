@@ -1,4 +1,4 @@
-"""One search space per approximation technique."""
+"""Search spaces: the joint per-site genome, per-LUT rewrites, whole-Cone candidates, design-level techniques."""
 
 from __future__ import annotations
 
@@ -25,20 +25,41 @@ def _short(key: str) -> str:
     return hashlib.sha1(key.encode()).hexdigest()[:12]
 
 
+COMP_OPS = ("trunc", "wire", "out")      # operators that take a correction constant
+
+
 class Technique:
     name = "base"
     level = "cone"             # "cone" (ConeEvaluator) or "design" (DesignEvaluator)
-    method = "search"          # "search" (mealpy / exhaustive), "bisect" (monotone 1-D depth)
+    method = "search"          # "search", "bisect" (monotone 1-D depth) or "enumerate"
     description = ""
 
     def __init__(self) -> None:
-        self.genes: List[Dict[str, Any]] = []   # [{"site": id, "op": op, "max_k": int, "comp": bool, ...}]
+        self.genes: List[Dict[str, Any]] = []   # [{"site": id, "op": op, "max_k": int, "comp": bool, "ops"?: [(op, max_k)]}]
 
     # space -----------------------------------------------------------------
+    @staticmethod
+    def ops_of(gene: Dict[str, Any]) -> List[Tuple[str, int]]:
+        """(operator, deepest setting) choices of a gene."""
+        return [tuple(o) for o in gene.get("ops") or [(gene["op"], gene["max_k"])]]
+
+    @staticmethod
+    def takes_comp(gene: Dict[str, Any], op: str) -> bool:
+        return bool(gene.get("comp")) and ("ops" not in gene or op in COMP_OPS)
+
+    def settings(self, gene: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Every non-exact setting of one gene."""
+        out = []
+        for op, mk in self.ops_of(gene):
+            for k in range(1, mk + 1):
+                for c in (COMP_SET if self.takes_comp(gene, op) else ("zero",)):
+                    out.append({"op": op, "k": k, "comp": c})
+        return out
+
     def size(self) -> int:
         n = 1
         for g in self.genes:
-            n *= 1 + g["max_k"] * (len(COMP_SET) if g.get("comp") else 1)
+            n *= 1 + len(self.settings(g))
             if n > 10 ** 12:
                 return n
         return n
@@ -46,39 +67,44 @@ class Technique:
     def dims(self) -> int:
         return len(self.genes)
 
-    def vector_to_genome(self, ks: Sequence[int], comps: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+    def gene_value(self, gene: Dict[str, Any], k: int, comp: str = "zero", op_index: int = 0) -> Optional[Dict[str, Any]]:
+        """Setting of one gene from its three numbers; None when the site stays exact."""
+        ops = self.ops_of(gene)
+        op, mk = ops[int(op_index) % len(ops)]
+        k = min(int(k), mk)
+        if k <= 0:
+            return None
+        return {"op": op, "k": k, "comp": comp if self.takes_comp(gene, op) else "zero"}
+
+    def vector_to_genome(self, ks: Sequence[int], comps: Optional[Sequence[str]] = None,
+                         ops: Optional[Sequence[int]] = None) -> Dict[str, Any]:
+        """Genome from one depth per gene, one correction per gene that takes one and one operator index per gene."""
         g: Dict[str, Any] = {}
         ci = 0
-        for gene, k in zip(self.genes, ks):
+        for i, (gene, k) in enumerate(zip(self.genes, ks)):
             comp = "zero"
             if gene.get("comp"):
                 comp = comps[ci] if comps is not None else "zero"
                 ci += 1
-            if int(k) > 0:
-                g[gene["site"]] = {"op": gene["op"], "k": int(k), "comp": comp}
+            v = self.gene_value(gene, k, comp, ops[i] if ops is not None else 0)
+            if v is not None:
+                g[gene["site"]] = v
         return g
 
     def all_genomes(self) -> Iterable[Dict[str, Any]]:
-        ranges = []
-        for gene in self.genes:
-            opts = [(0, "zero")]
-            for k in range(1, gene["max_k"] + 1):
-                for c in (COMP_SET if gene.get("comp") else ("zero",)):
-                    opts.append((k, c))
-            ranges.append(opts)
+        ranges = [[None] + self.settings(gene) for gene in self.genes]
         for combo in itertools.product(*ranges):
-            yield {gene["site"]: {"op": gene["op"], "k": k, "comp": c}
-                   for gene, (k, c) in zip(self.genes, combo) if k > 0}
+            yield {gene["site"]: dict(v) for gene, v in zip(self.genes, combo) if v is not None}
 
     def single_site_genomes(self, ks_per_site: int = 2) -> List[Dict[str, Any]]:
-        """One-site-at-a-time genomes for the explanation sweep: each site alone at a light and a deep setting."""
-        # every site alone at k = 1 first (so a truncated sweep still covers every site), then the deeper setting
-        out = [{g["site"]: {"op": g["op"], "k": 1, "comp": "zero"}} for g in self.genes if g["max_k"] >= 1]
+        """One-site genomes: every operator of every site at depth 1, then at a deeper setting."""
+        out = [{g["site"]: {"op": op, "k": 1, "comp": "zero"}} for g in self.genes for op, mk in self.ops_of(g) if mk >= 1]
         if ks_per_site >= 2:
             for g in self.genes:
-                k = max(1, (g["max_k"] + 1) // 2)
-                if 1 < k <= g["max_k"]:
-                    out.append({g["site"]: {"op": g["op"], "k": k, "comp": "zero"}})
+                for op, mk in self.ops_of(g):
+                    k = max(1, (mk + 1) // 2)
+                    if 1 < k <= mk:
+                        out.append({g["site"]: {"op": op, "k": k, "comp": "zero"}})
         return out
 
     # candidates -----------------------------------------------------------
@@ -91,39 +117,35 @@ class Technique:
         return ", ".join(parts) if parts else "exact"
 
 
-class SiteOpsTechnique(Technique):
-    """Per-site RTL operators (axfpga.explore.ops) on the word-level cone."""
+class JointTechnique(Technique):
+    """One gene per Site: which operator (or none), how deep, which correction constant."""
 
-    OPS_OF = {"trunc": ("trunc", "wire", "out"), "loa": ("loa",), "nibble": ("nibble",), "ppg": ("ppg",)}
-    DESCR = {"trunc": "LSB truncation of operands, named wires and the output bus, with correction constant",
-             "loa": "lower-part OR adder per adder", "nibble": "segmented carry (4-bit segments without carries) per adder",
-             "ppg": "partial-product pruning per multiplier"}
+    name = "joint"
+    description = ("per site: truncation with correction, lower-part OR adder, carry cut at 4-bit segments "
+                   "or partial-product pruning, and its depth")
+    FAMILY = {"trunc": "trunc", "wire": "trunc", "out": "trunc", "loa": "loa", "nibble": "nibble", "ppg": "ppg"}
+    MAX_OF = {"trunc": "max_k", "wire": "max_k", "out": "max_k", "loa": "max_loa", "nibble": "max_nibble", "ppg": "max_ppg"}
+    MAX_DEPTH = 24
 
-    def __init__(self, name: str, sites: Sequence[Dict[str, Any]], cone_v: Path, module: str,
-                 out_wire: Optional[str], max_sites: int = 40):
+    def __init__(self, sites: Sequence[Dict[str, Any]], cone_v: Path, module: str, out_wire: Optional[str],
+                 max_sites: int = 40, only: Optional[Sequence[str]] = None):
         super().__init__()
-        self.name = name
-        self.description = self.DESCR[name]
         self.cone_v, self.module, self.out_wire = Path(cone_v), module, out_wire
         self.sites = []
         for s in sites:
-            ops = [o for o in s.get("ops", []) if o in self.OPS_OF[name]]
+            ops = [(op, min(int(s.get(self.MAX_OF[op]) or 0), self.MAX_DEPTH)) for op in s.get("ops", [])
+                   if op in self.FAMILY and (only is None or self.FAMILY[op] in only)]
+            ops = [(op, mk) for op, mk in ops if mk >= 1]
             if not ops:
                 continue
-            op = ops[0]
-            mk = {"trunc": s["max_k"], "wire": s["max_k"], "out": s["max_k"], "loa": s.get("max_loa", 0),
-                  "nibble": s.get("max_nibble", 0), "ppg": s.get("max_ppg", 0)}[op]
-            mk = min(int(mk), 24)
-            if mk < 1:
-                continue
             self.sites.append(s)
-            self.genes.append({"site": s["id"], "op": op, "max_k": mk, "comp": op in ("trunc", "wire", "out"),
-                               "kind": s["kind"], "width": s.get("y_width")})
+            self.genes.append({"site": s["id"], "ops": ops, "op": ops[0][0], "max_k": max(mk for _, mk in ops),
+                               "comp": any(op in COMP_OPS for op, _ in ops), "kind": s["kind"], "width": s.get("y_width")})
         if len(self.genes) > max_sites:
+            # the output site first, then the heaviest sites
             ranked = sorted(range(len(self.genes)), key=lambda i: (self.sites[i]["kind"] != "out",
                                                                    -(self.sites[i].get("weight") or 0), self.genes[i]["site"]))
-            keep = ranked[:max_sites]
-            keep = sorted(keep)
+            keep = sorted(ranked[:max_sites])
             self.genes = [self.genes[i] for i in keep]
             self.sites = [self.sites[i] for i in keep]
 

@@ -25,7 +25,7 @@ from axfpga.config import RunConfig, yosys_cmd
 from axfpga.estimator import FpgaEstimator
 from axfpga.explore.design import DesignEvaluator
 from axfpga.explore.evaluate import LOWER_METRICS, ConeEvaluator, error_metrics, remap
-from axfpga.explore.stage import cone_techniques, explore
+from axfpga.explore.stage import GOAL_ORDER, explore, explore_cone, goal_key
 from axfpga.explore.techniques import PpgDesignTechnique, RegTechnique
 from axfpga.parallel import yosys_serialized
 from axfpga.ppg_pruner import PpgPruner
@@ -494,7 +494,7 @@ def run_design(spec: Union[DesignSpec, Dict[str, Any]], estimator: FpgaEstimator
         spec = DesignSpec.from_dict(spec)
     cfg = config or RunConfig.from_env()
     d = _prepare(spec, estimator, cfg, work_dir, evaluator)
-    acc = Acceptance(d.exact_res, _tools(d, estimator, cfg))
+    acc = Acceptance(d.exact_res, _tools(d, estimator, cfg), cfg.goal)
     attempts: List[Attempt] = []
     cone_est = cone_estimator or FpgaEstimator(family="xc7", device=FPGA_DEVICE, nodsp=getattr(estimator, "nodsp", False))
     accepted, fallback_reason, exploration = _explore_stage(d, cfg, acc, estimator, cone_est, attempts)
@@ -616,134 +616,140 @@ def _report(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig, accepted: Opt
 
 
 NO_CONE_PROOF = "N/A (design-level technique; errors measured on application stream)"
+DESIGN_BUDGET_FE = 300
+
+
+def _whole_design_key(a: Attempt, goal: str) -> Tuple[Any, ...]:
+    """Order of accepted attempts of different pools, on whole-design numbers."""
+    depth = a.res.get("logic_levels", 0)
+    return ((depth, a.cost) if goal == "timing" else (a.cost, depth)) + (a.measured.errs["wce"], a.candidate)
+
+
+def _walk(rows: List[Dict[str, Any]], check, acc: Acceptance, tries: int, primary: str) -> Tuple[Optional[Attempt], Dict[str, Any]]:
+    """Check points in order until one is accepted: a quality failure halves the error allowed for the next point."""
+    out: Dict[str, Any] = {"tries": 0, "passed": False, "reasons": []}
+    cap: Optional[float] = None
+    for row in rows:
+        if out["tries"] >= tries:
+            break
+        err = float((row.get("errors") or {}).get(primary, 0.0))
+        if cap is not None and err > cap:
+            continue
+        out["tries"] += 1
+        try:
+            a = check(row, out["tries"] - 1)
+        except Exception as exc:
+            out["reasons"].append(f"check failed: {exc}"[:200])
+            continue
+        if a.outcome == PASSED and acc.prove(a).outcome == ACCEPTED:
+            out["passed"] = True
+            return a, out
+        out["reasons"].append(a.reason or "rejected")
+        if a.gate in ("control", "quality", "held-out"):
+            cap = err / 2.0
+    return None, out
 
 
 def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: FpgaEstimator,
                    cone_estimator: FpgaEstimator, attempts: List[Attempt]):
-    """One search per technique, whole-design checks of each technique's best points, proof of the cheapest."""
+    """Search the Cone (and design-level techniques), then walk each front on the whole design; best accepted wins."""
     bench, ex_dir = d.bench, d.work / "explore"
     only = list(cfg.techniques) if cfg.techniques else None
     primary = "med" if str(bench["metric"]).upper() == "MED" else "wce"
     limits = {c.metric: c.threshold for c in d.quality.constraints if c.metric in LOWER_METRICS and c.op in ("<=", "<")}
-    info: Dict[str, Any] = {"algorithm": cfg.algorithm, "primary_metric": primary, "limits": limits, "techniques": [],
-                            "winner": None, "re_search": False, "base_cost": cost(d.exact_res)}
+    info: Dict[str, Any] = {"algorithm": cfg.algorithm, "goal": cfg.goal, "primary_metric": primary, "limits": limits,
+                            "techniques": [], "winner": None, "base_cost": cost(d.exact_res)}
+    pools: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []      # (summary, points in walk order)
+
+    if d.has_cone:
+        try:
+            cev = ConeEvaluator(d.cone_v, d.cone_meta, ex_dir / "main" / "cone", cone_estimator, limits)
+            summary, rows = explore_cone(cev, d.cone_v, d.cone_meta, ex_dir / "main", cfg, float(bench["bound"]), primary)
+            if summary is not None:
+                gi = GOAL_ORDER[cfg.goal][0]
+                better = [r for r in rows if r.get("objectives") is not None and r["cost"] <= cev.base_cost
+                          and r["objectives"][gi] < cev.base_objectives[gi]]
+                pools.append((summary, sorted(better, key=lambda r: goal_key(r, cfg.goal, primary))))
+        except Exception as exc:
+            logger.warning("cone exploration unavailable: %s", exc)
+
     exact_code = d.exact_top_v.read_text(encoding="utf-8", errors="ignore")
     ppgs = PpgPruner.detect_ppg_modules(exact_code)
-    tr = d.through
+    want = (lambda n: only is None or n in only)
+    reg_sites = list(d.through["sites"]) if (d.through and d.through.get("sites_behind_registers")) else []
+    if (ppgs and want("ppg_design")) or (reg_sites and want("trunc_reg")):
+        try:
+            dev = DesignEvaluator(d.exact_top_v, d.top, ex_dir / "main" / "design", estimator, limits, dict(d.sim_kw),
+                                  d.evaluator.fmt, bench["relax_wire"], d.skip,
+                                  lambda src, out: _normalize_rtl(src, d.top, out), d.exact_res, vectors=d.vectors)
+            info["design_stimulus"] = dev.stimulus
+            techs: List[Any] = []
+            if ppgs and want("ppg_design"):
+                k_max = max(i + j for i, j in ppgs) + 1
+                techs.append(PpgDesignTechnique(exact_code, k_max, PpgPruner(work_dir=ex_dir / "main" / "ppg")))
+            if reg_sites and want("trunc_reg"):
+                techs.append(RegTechnique([str(f) for f in d.annotated_files], d.top, reg_sites))
+            # whole-design evaluations are slow and have one objective: tabu search on a smaller budget
+            design_cfg = dataclasses.replace(cfg, algorithm="OriginalTS" if cfg.algorithm == "NSGA2" else cfg.algorithm,
+                                             budget_fe=min(cfg.budget_fe, DESIGN_BUDGET_FE))
+            for s in explore(techs, {"design": dev}, ex_dir / "main", design_cfg, primary):
+                pools.append((s, [r for r in s["ranked"] if r["cost"] is not None and r["cost"] < s["base_cost"]]))
+        except Exception as exc:
+            logger.warning("design-level exploration unavailable: %s", exc)
+    logger.info("[Explore] %d pool(s): %s | algorithm %s | goal %s | limits %s", len(pools),
+                ", ".join(s["technique"] for s, _ in pools), cfg.algorithm, cfg.goal, limits)
 
-    def build(lim: Dict[str, float], tag: str) -> Tuple[List[Any], Dict[str, Any]]:
-        evaluators: Dict[str, Any] = {}
-        techs: List[Any] = []
-        if d.has_cone:
-            try:
-                cev = ConeEvaluator(d.cone_v, d.cone_meta, ex_dir / tag / "cone", cone_estimator, lim)
-                evaluators["cone"] = cev
-                techs += cone_techniques(cev, d.cone_v, d.cone_meta, ex_dir / tag, float(bench["bound"]), only)
-            except Exception as exc:
-                logger.warning("cone exploration unavailable: %s", exc)
-        want = (lambda n: only is None or n in only)
-        reg_sites = list(tr["sites"]) if (tr and tr.get("sites_behind_registers")) else []
-        if (ppgs and want("ppg_design")) or (reg_sites and want("trunc_reg")):
-            try:
-                dev = DesignEvaluator(d.exact_top_v, d.top, ex_dir / tag / "design", estimator, lim,
-                                      dict(d.sim_kw), d.evaluator.fmt, bench["relax_wire"], d.skip,
-                                      lambda src, out: _normalize_rtl(src, d.top, out), d.exact_res,
-                                      vectors=d.vectors)
-                evaluators["design"] = dev
-                info["design_stimulus"] = dev.stimulus
-                if ppgs and want("ppg_design"):
-                    k_max = max(i + j for i, j in ppgs) + 1
-                    techs.append(PpgDesignTechnique(exact_code, k_max, PpgPruner(work_dir=ex_dir / tag / "ppg")))
-                if reg_sites and want("trunc_reg"):
-                    techs.append(RegTechnique([str(f) for f in d.annotated_files], d.top, reg_sites))
-            except Exception as exc:
-                logger.warning("design-level exploration unavailable: %s", exc)
-        return techs, evaluators
+    def walk(pool: Tuple[Dict[str, Any], List[Dict[str, Any]]]) -> Tuple[Optional[Attempt], Dict[str, Any]]:
+        s, rows = pool
+        cone_level = s["level"] == "cone"
 
-    def check(summaries: List[Dict[str, Any]], tag: str) -> List[Dict[str, Any]]:
-        """Whole-design check of the best points of every technique (in parallel over techniques)."""
-        cdir = d.work / "explore_check" / tag
+        def check(row: Dict[str, Any], i: int) -> Attempt:
+            label = f"{row.get('technique') or s['technique']}: {row['describe']}"[:160]
+            extra = {"technique": row.get("technique") or s["technique"], "search_cost": row["cost"],
+                     "search_objectives": row.get("objectives"), "genome": row["genome"]}
+            a: Optional[Attempt] = None
+            for variant in (cfg.cone_variants if cone_level else ("design",)):
+                vdir = d.work / "explore_check" / f"{s['technique']}_{i}" / variant
+                vdir.mkdir(parents=True, exist_ok=True)
+                cone_a, top_a = None, Path(row["path"])
+                if cone_level:
+                    cone_a, top_a = vdir / "approx_cone.v", vdir / "final_top.v"
+                    src = Path(row["path"]) if variant == "raw" else remap(Path(row["path"]), cone_estimator, vdir / "remapped_cone.v")
+                    shutil.copy(src, cone_a)
+                    _reintegrate(bench, vdir, d.shell_v, d.cone_v, cone_a, top_a)
+                a = acc.check(top_a, label, variant, vdir, f"x_{s['technique']}_{i}_{variant}", cone_a, info=extra)
+                attempts.append(a)
+                if a.outcome == PASSED or a.gate != "savings":
+                    break                      # an error failure is the same for both variants
+            return a
 
-        def one(s: Dict[str, Any]) -> Dict[str, Any]:
-            res = {"technique": s["technique"], "tries": 0, "passed": False, "attempt": None, "reasons": []}
-            rows = [r for r in s["ranked"] if r["cost"] is not None and r["cost"] < s["base_cost"]][:cfg.tries]
-            for i, row in enumerate(rows):
-                res["tries"] += 1
-                label = f"{s['technique']}: {row['describe']}"[:160]
-                for variant in (cfg.cone_variants if s["level"] == "cone" else ("design",)):
-                    vdir = cdir / f"{s['technique']}_{i}" / variant
-                    vdir.mkdir(parents=True, exist_ok=True)
-                    cone_a, top_a = None, Path(row["path"])
-                    if s["level"] == "cone":
-                        cone_a, top_a = vdir / "approx_cone.v", vdir / "final_top.v"
-                        try:
-                            src = Path(row["path"]) if variant == "raw" else \
-                                remap(Path(row["path"]), cone_estimator, vdir / "remapped_cone.v")
-                            shutil.copy(src, cone_a)
-                            _reintegrate(bench, vdir, d.shell_v, d.cone_v, cone_a, top_a)
-                        except Exception as exc:
-                            res["reasons"].append(f"reintegration failed: {exc}"[:200])
-                            break
-                    try:
-                        a = acc.check(top_a, label, variant, vdir, f"x_{tag}_{s['technique']}_{i}_{variant}", cone_a,
-                                      info={"technique": s["technique"], "search_cost": row["cost"], "genome": row["genome"]})
-                    except Exception as exc:
-                        res["reasons"].append(f"check failed: {exc}"[:200])
-                        break
-                    attempts.append(a)
-                    if a.outcome == PASSED:
-                        res.update(passed=True, attempt=a)
-                        break
-                    res["reasons"].append(a.reason or "rejected")
-                    if a.gate != "savings":
-                        break                      # an error failure is the same for both variants
-                if res["passed"]:
-                    break
-            return res
+        return _walk(rows, check, acc, cfg.tries, primary)
 
-        with ThreadPoolExecutor(max_workers=max(1, min(cfg.jobs, 4))) as pool:
-            return list(pool.map(one, summaries))
-
-    def search(techs: List[Any], evs: Dict[str, Any], tag: str) -> List[Dict[str, Any]]:
-        return explore(techs, evs, ex_dir / tag, cfg.algorithm, cfg.jobs, primary, cfg.budget_fe, cfg.budget_s, cfg.seed)
-
-    techs, evs = build(limits, "main")
-    logger.info("[Explore] %d technique(s): %s | algorithm %s | limits %s", len(techs), ", ".join(t.name for t in techs),
-                cfg.algorithm, limits)
-    summaries = search(techs, evs, "main")
-    checks = check(summaries, "main")
-    savings_only = all(r.startswith(("no top-level savings", "uses more DSP")) for c in checks for r in c["reasons"])
-    if not any(c["passed"] for c in checks) and any(s["best"] for s in summaries) and not savings_only:
-        half = {k: v / 2.0 for k, v in limits.items()}
-        logger.info("[Explore] no synthesized point passed every check: re-search with halved limits %s", half)
-        info["re_search"] = True
-        techs2, evs2 = build(half, "half")
-        keep = {s["technique"] for s in summaries if s["best"]}
-        summaries2 = search([t for t in techs2 if t.name in keep], evs2, "half")
-        checks2 = check(summaries2, "half")
-        for s in summaries2:
-            s["technique_run"] = "half-limit re-search"
-        summaries, checks = summaries + summaries2, checks + checks2
-    for s, c in zip(summaries, checks):
-        a = c.get("attempt")
+    with ThreadPoolExecutor(max_workers=max(1, min(cfg.jobs, 4))) as pool:
+        results = list(pool.map(walk, pools))
+    winners: List[Attempt] = []
+    for (s, rows), (a, w) in zip(pools, results):
         s["synthesized"] = None if a is None else {
             "candidate": a.candidate, "lcs": a.res["estimated_lcs"], "luts": a.res["total_luts"], "ffs": a.res["ffs"],
-            "dsps": a.res["dsps"], "carry4": a.res["carry4"], "cost": a.cost, "wce": a.measured.errs["wce"],
-            "med": a.measured.errs["med"], "mred_pct": a.measured.errs["mred"] * 100.0,
+            "dsps": a.res["dsps"], "carry4": a.res["carry4"], "cost": a.cost, "depth": a.res.get("logic_levels"),
+            "wce": a.measured.errs["wce"], "med": a.measured.errs["med"], "mred_pct": a.measured.errs["mred"] * 100.0,
             "app_value": a.measured.app["value"]}
-        s["check"] = {"tries": c.get("tries", 0), "passed": c.get("passed", False), "reasons": c.get("reasons", [])[:5]}
+        s["check"] = {"tries": w["tries"], "passed": w["passed"], "reasons": w["reasons"][:5], "candidates": len(rows)}
         info["techniques"].append(s)
-    passed = [c["attempt"] for c in checks if c["passed"]]
-    if not passed:
-        reason = ("no technique found a feasible point with savings" if not any(s["best"] for s in summaries)
-                  else "no synthesized design saved resources" if savings_only
-                  else "no synthesized point passed the full-design checks (see exploration)")
+        if a is not None:
+            winners.append(a)
+    if not winners:
+        reasons = [r for _, w in results for r in w["reasons"]]
+        reason = ("the search found no point that improves the goal within the error limits" if not any(rows for _, rows in pools)
+                  else "no synthesized design saved resources" if reasons and all(r.startswith(("no top-level savings", "uses more DSP")) for r in reasons)
+                  else "no design passed the whole-design checks and proofs (see exploration)")
         return None, reason, info
-    for a in sorted(passed, key=lambda a: (a.cost, a.measured.errs["wce"], a.candidate)):
-        if acc.prove(a).outcome == ACCEPTED:
-            info["winner"] = {"technique": a.info["technique"], "candidate": a.candidate, "genome": a.info.get("genome")}
-            return a, None, info
-    return None, "every design that passed the checks was falsified by a formal proof", info
+    best = min(winners, key=lambda a: _whole_design_key(a, cfg.goal))
+    for a in winners:
+        if a is not best:
+            a.outcome = PASSED               # proven, but another pool's design is better
+    info["winner"] = {"technique": best.info["technique"], "candidate": best.candidate, "genome": best.info.get("genome")}
+    return best, None, info
 
 
 def _resolve_quality(evaluator: Any, bench: Dict[str, Any]) -> QualitySpec:

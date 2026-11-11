@@ -1,4 +1,4 @@
-"""Search runner: one exploration per technique (mealpy metaheuristic, exhaustive enumeration, or depth bisection),"""
+"""Search runner: NSGA-II over (cost, power, depth) under the error limits, with single-objective baselines."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -18,12 +18,14 @@ from axfpga.explore.techniques import COMP_SET, Technique, genome_key
 
 logger = logging.getLogger("axfpga.explore")
 
-DEFAULT_ALGORITHM = "OriginalTS"     # winner of the algorithm comparison (reports_cluster_explore_20261106_2000/algorithms)
-ALGORITHMS = ("EliteSingleGA", "OriginalSA", "OriginalTS", "JADE", "OriginalACOR", "random", "greedy")
-BUDGET_FE = 300
-BUDGET_S = 900
+DEFAULT_ALGORITHM = "NSGA2"
+ALGORITHMS = ("NSGA2", "random", "OriginalTS", "greedy", "EliteSingleGA", "OriginalSA", "JADE", "OriginalACOR")
+BUDGET_FE = 1000
+BUDGET_S = 1800
+POPULATION = 40                      # NSGA-II population
 EARLY_STOP = 30
-POP_SIZE = 12
+POP_SIZE = 12                        # population / neighbourhood of the mealpy baselines
+STALE_GENERATIONS = 5                # NSGA-II stops after this many generations without a new point
 SWEEP_LIMIT = 96
 WATCHDOG_GRACE_S = 120
 
@@ -72,25 +74,55 @@ EVOLUTIONARY = {
 }
 
 
-def pareto(points: Sequence[Tuple[float, float, Any]]) -> List[Tuple[float, float, Any]]:
-    """Non-dominated (cost, error) points, both minimized, sorted by cost."""
-    front: List[Tuple[float, float, Any]] = []
-    for c, e, tag in sorted(points, key=lambda p: (p[0], p[1])):
-        if not front or e < front[-1][1]:
-            front.append((c, e, tag))
+def pareto(points: Sequence[Tuple[Any, ...]]) -> List[Tuple[Any, ...]]:
+    """Non-dominated points among (*objectives, tag) tuples, all objectives minimized, sorted by the objectives."""
+    front: List[Tuple[Any, ...]] = []
+    for p in sorted(points, key=lambda p: tuple(p[:-1])):
+        o = p[:-1]
+        if not any(all(x <= y for x, y in zip(q[:-1], o)) for q in front):
+            front.append(p)
     return front
 
 
-def hypervolume(front: Sequence[Tuple[float, float, Any]], ref_cost: float, ref_err: float) -> float:
-    """Area dominated by the front inside [0, ref_cost] x [0, ref_err], normalized to 1."""
-    if ref_cost <= 0 or ref_err <= 0:
+def _slices(pts: List[Tuple[float, ...]]) -> float:
+    """Volume dominated by normalized points inside the unit box (reference point at 1)."""
+    if not pts:
         return 0.0
-    pts = sorted((min(c, ref_cost) / ref_cost, min(e, ref_err) / ref_err) for c, e, _ in front if c < ref_cost and e <= ref_err)
-    hv, prev_c = 0.0, 1.0
-    for c, e in reversed(pts):        # from the most expensive point down
-        hv += (prev_c - c) * (1.0 - e)
-        prev_c = c
+    if len(pts[0]) == 1:
+        return 1.0 - min(p[0] for p in pts)
+    pts = sorted(pts, key=lambda p: p[-1])
+    hv = 0.0
+    for i, p in enumerate(pts):
+        upper = pts[i + 1][-1] if i + 1 < len(pts) else 1.0
+        if upper > p[-1]:
+            hv += (upper - p[-1]) * _slices([q[:-1] for q in pts[:i + 1]])
     return hv
+
+
+def hypervolume(front: Sequence[Tuple[Any, ...]], *ref: float) -> float:
+    """Volume dominated by (*objectives, tag) points inside [0, ref], normalized to 1."""
+    if not ref or any(r <= 0 for r in ref):
+        return 0.0
+    pts = [tuple(min(max(float(x), 0.0), r) / r for x, r in zip(p[:-1], ref)) for p in front
+           if all(x <= r for x, r in zip(p[:-1], ref))]
+    return _slices(pts)
+
+
+SLIM_KEYS = ("n", "technique", "genome", "describe", "path", "cost", "power_mw", "depth", "objectives", "lcs", "luts",
+             "dsps", "carry4", "errors", "feasible")
+
+
+def front_of(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Non-dominated rows among the feasible, synthesized ones."""
+    pts = [(*r["objectives"], r) for r in rows if r.get("objectives") is not None]
+    return [p[-1] for p in pareto(pts)]
+
+
+def front_hypervolume(front: Sequence[Dict[str, Any]], reference: Sequence[float]) -> float:
+    """Hypervolume of a front against the exact design; objectives the reference lacks (zero) are left out."""
+    dims = [i for i, r in enumerate(reference) if r > 0]
+    pts = [tuple(r["objectives"][i] for i in dims) + (None,) for r in front]
+    return hypervolume(pts, *[reference[i] for i in dims])
 
 
 class Exploration:
@@ -98,10 +130,13 @@ class Exploration:
 
     def __init__(self, tech: Technique, evaluator: Any, work_dir: Path, algorithm: str = DEFAULT_ALGORITHM,
                  budget_fe: int = BUDGET_FE, budget_s: float = BUDGET_S, seed: int = 1, jobs: int = 4,
-                 primary: str = "wce", sweep: bool = True, warm: Optional[List[Dict[str, Any]]] = None):
+                 primary: str = "wce", sweep: bool = True, warm: Optional[List[Dict[str, Any]]] = None,
+                 population: int = POPULATION):
         self.tech, self.ev, self.work = tech, evaluator, Path(work_dir)
         self.work.mkdir(parents=True, exist_ok=True)
         self.algorithm, self.budget_fe, self.budget_s, self.seed, self.jobs = algorithm, budget_fe, budget_s, seed, jobs
+        self.population = max(4, min(int(population), max(4, budget_fe // 3)))
+        self.history: List[float] = []
         self.primary, self.do_sweep, self.warm = primary, sweep, warm or []
         self.archive: List[Dict[str, Any]] = []
         self._memo: Dict[str, Dict[str, Any]] = {}
@@ -132,11 +167,14 @@ class Exploration:
             rec = {"ok": False, "feasible": False, "errors": None, "violation": 1e6, "violations": [str(exc)[:200]],
                    "cost": None, "lcs": None, "luts": None, "dsps": None, "carry4": None, "key": None}
             paths = {}
-        row = {"n": n, "phase": phase, "genome": genome, "describe": self.tech.describe(genome),
-               "path": str(paths.get(name, "")), "feasible": bool(rec.get("feasible")), "cost": rec.get("cost"),
+        feasible = bool(rec.get("feasible")) and rec.get("cost") is not None
+        row = {"n": n, "phase": phase, "technique": self.tech.name, "genome": genome,
+               "describe": self.tech.describe(genome), "path": str(paths.get(name, "")),
+               "feasible": bool(rec.get("feasible")), "cost": rec.get("cost"), "power_mw": rec.get("power_mw"),
+               "depth": rec.get("depth"), "objectives": list(self._objectives(rec)) if feasible else None,
                "lcs": rec.get("lcs"), "luts": rec.get("luts"), "dsps": rec.get("dsps"), "carry4": rec.get("carry4"),
                "errors": rec.get("errors"), "violation": rec.get("violation"), "violations": rec.get("violations"),
-               "fitness": self.ev.fitness(rec), "t": round(time.time() - self.t0, 2)}
+               "fitness": self.ev.fitness(rec), "eval_s": rec.get("eval_s"), "t": round(time.time() - self.t0, 2)}
         with self._lock:
             self._memo[key] = row
             self.archive.append(row)
@@ -144,19 +182,32 @@ class Exploration:
             self.best_trace.append((len(self.archive), best))
         return row
 
+    def _objectives(self, rec: Dict[str, Any]) -> Tuple[float, ...]:
+        """(cost, power, depth) of a synthesized point; evaluators without power and depth report the cost alone."""
+        f = getattr(self.ev, "objectives", None)
+        return tuple(f(rec)) if f else (float(rec["cost"]), 0.0, 0.0)
+
+    def _reference(self) -> Tuple[float, ...]:
+        """Objectives of the exact design: the reference point of the hypervolume."""
+        return tuple(getattr(self.ev, "base_objectives", None) or (float(self.ev.base_cost), 0.0, 0.0))
+
     def _sparse(self, rnd: random.Random) -> Dict[str, Any]:
         """A random genome near the exact design: each site active with probability ~2/dims, mostly light depths."""
         genes = self.tech.genes
         p = min(0.5, 2.0 / max(1, len(genes)))
-        ks, cs = [], []
+        ks, cs, os_ = [], [], []
         for g in genes:
+            ops = self.tech.ops_of(g)
+            o = rnd.randrange(len(ops))
+            mk = ops[o][1]
             k = 0
             if rnd.random() < p:
-                k = rnd.randint(1, max(1, g["max_k"] // 3)) if rnd.random() < 0.7 else rnd.randint(1, g["max_k"])
+                k = rnd.randint(1, max(1, mk // 3)) if rnd.random() < 0.7 else rnd.randint(1, mk)
             ks.append(k)
+            os_.append(o)
             if g.get("comp"):
                 cs.append(rnd.choice(COMP_SET))
-        return self.tech.vector_to_genome(ks, cs)
+        return self.tech.vector_to_genome(ks, cs, os_)
 
     def _out_of_budget(self) -> bool:
         return self.calls >= self.budget_fe or (time.time() - self.t0) > self.budget_s
@@ -196,30 +247,109 @@ class Exploration:
                 batch.append(self._sparse(rnd))
             self._parallel(batch, "random")
 
-    def _greedy(self) -> None:
-        cur: Dict[str, Any] = {}
-        cur_fit = self.ev.base_cost
+    def _greedy(self, start: Optional[Dict[str, Any]] = None, start_fit: Optional[float] = None) -> None:
+        """Steepest descent on the fitness: one site one step deeper (or switched on at depth 1) per move."""
+        cur: Dict[str, Any] = dict(start or {})
+        cur_fit = float(self.ev.base_cost) if start_fit is None else float(start_fit)
         while not self._out_of_budget():
             nbrs = []
             for gene in self.tech.genes:
                 g0 = cur.get(gene["site"])
-                k = (g0["k"] if g0 else 0) + 1
-                if k > gene["max_k"]:
-                    continue
-                for c in (COMP_SET if gene.get("comp") else ("zero",)):
-                    if g0 and c != g0.get("comp", "zero"):
+                for op, mk in self.tech.ops_of(gene):
+                    if g0 and op != g0.get("op", op):
                         continue
-                    g = {s: dict(v) for s, v in cur.items()}
-                    g[gene["site"]] = {"op": gene["op"], "k": k, "comp": c}
-                    nbrs.append(g)
+                    k = (g0["k"] if g0 else 0) + 1
+                    if k > mk:
+                        continue
+                    for c in (COMP_SET if self.tech.takes_comp(gene, op) else ("zero",)):
+                        if g0 and c != g0.get("comp", "zero"):
+                            continue
+                        g = {s: dict(v) for s, v in cur.items()}
+                        g[gene["site"]] = {"op": op, "k": k, "comp": c}
+                        nbrs.append(g)
             if not nbrs:
                 break
             rows = self._parallel(nbrs[: max(1, self.budget_fe - self.calls)], "greedy")
-            best = min((r for r in rows if r["feasible"] and r["cost"] is not None), key=lambda r: (r["cost"], r["n"]),
+            best = min((r for r in rows if r["feasible"] and r["cost"] is not None), key=lambda r: (r["fitness"], r["n"]),
                        default=None)
-            if best is None or best["cost"] > cur_fit:
+            if best is None or best["fitness"] > cur_fit:
                 break
-            cur, cur_fit = best["genome"], best["cost"]
+            cur, cur_fit = best["genome"], best["fitness"]
+
+    def _nsga2(self) -> None:
+        """NSGA-II (rank and crowding survival, binary tournament) on mixed variables: operator, depth, correction."""
+        from pymoo.algorithms.moo.nsga2 import binary_tournament
+        from pymoo.core.evaluator import Evaluator
+        from pymoo.core.mixed import MixedVariableDuplicateElimination, MixedVariableGA, MixedVariableMating
+        from pymoo.core.population import Population
+        from pymoo.core.problem import Problem
+        from pymoo.core.termination import NoTermination
+        from pymoo.core.variable import Choice, Integer
+        from pymoo.operators.selection.tournament import TournamentSelection
+        from pymoo.operators.survival.rank_and_crowding import RankAndCrowding
+        from pymoo.problems.static import StaticProblem
+
+        tech = self.tech
+        variables: Dict[str, Any] = {}
+        for i, g in enumerate(tech.genes):
+            variables[f"k{i}"] = Integer(bounds=(0, int(g["max_k"])))
+            if g.get("comp"):
+                variables[f"c{i}"] = Choice(options=list(COMP_SET))
+            if len(tech.ops_of(g)) > 1:
+                variables[f"o{i}"] = Choice(options=list(range(len(tech.ops_of(g)))))
+
+        def decode(x: Dict[str, Any]) -> Dict[str, Any]:
+            out: Dict[str, Any] = {}
+            for i, g in enumerate(tech.genes):
+                v = tech.gene_value(g, int(x[f"k{i}"]), str(x.get(f"c{i}", "zero")), int(x.get(f"o{i}", 0)))
+                if v is not None:
+                    out[g["site"]] = v
+            return out
+
+        def encode(genome: Dict[str, Any]) -> Dict[str, Any]:
+            x: Dict[str, Any] = {}
+            for i, g in enumerate(tech.genes):
+                v = genome.get(g["site"]) or {}
+                ops = [op for op, _ in tech.ops_of(g)]
+                x[f"k{i}"] = int(v.get("k", 0))
+                if g.get("comp"):
+                    x[f"c{i}"] = v.get("comp", "zero")
+                if len(ops) > 1:
+                    x[f"o{i}"] = ops.index(v["op"]) if v.get("op") in ops else 0
+            return x
+
+        pop_size = self.population
+        rnd = random.Random(self.seed)
+        seeds, seen = [], set()
+        for g in [{}] + list(self.warm[: pop_size // 2]) + [self._sparse(rnd) for _ in range(8 * pop_size)]:
+            key = genome_key(g)
+            if key not in seen and len(seeds) < pop_size:
+                seen.add(key)
+                seeds.append(g)
+        worst = [2.0 * r if r > 0 else 1.0 for r in self._reference()]
+        problem = Problem(vars=variables, n_obj=len(worst), n_ieq_constr=1)
+        dedup = MixedVariableDuplicateElimination()
+        algorithm = MixedVariableGA(
+            pop_size=pop_size, n_offsprings=pop_size, sampling=Population.new("X", [encode(g) for g in seeds]),
+            mating=MixedVariableMating(selection=TournamentSelection(func_comp=binary_tournament),
+                                       eliminate_duplicates=dedup),
+            survival=RankAndCrowding(), eliminate_duplicates=dedup, advance_after_initial_infill=True)
+        algorithm.tournament_type = "comp_by_dom_and_crowding"      # what NSGA2 sets for its binary tournament
+        algorithm.setup(problem, termination=NoTermination(), seed=self.seed, verbose=False)
+        stale = 0
+        while not self._out_of_budget() and stale < STALE_GENERATIONS:
+            pop = algorithm.ask()
+            if pop is None or len(pop) == 0:
+                break
+            before = len(self.archive)
+            rows = self._parallel([decode(x) for x in pop.get("X")], "search")
+            F = np.array([r["objectives"] if r["objectives"] is not None else worst for r in rows], dtype=float)
+            G = np.array([[0.0 if r["objectives"] is not None else max(float(r["violation"] or 0.0), 1e-9)] for r in rows])
+            Evaluator().eval(StaticProblem(problem, F=F, G=G), pop)
+            algorithm.tell(infills=pop)
+            stale = stale + 1 if len(self.archive) == before else 0
+            feas = [r["fitness"] for r in self.archive if r["objectives"] is not None]
+            self.history.append(min(feas) if feas else float("inf"))
 
     def _mealpy(self) -> None:
         from mealpy import CategoricalVar, IntegerVar, Problem
@@ -227,9 +357,13 @@ class Exploration:
         tech, ev = self.tech, self
         ub = [g["max_k"] for g in tech.genes]
         n_comp = sum(1 for g in tech.genes if g.get("comp"))
+        n_ops = [len(tech.ops_of(g)) for g in tech.genes]
+        multi = any(n > 1 for n in n_ops)
         bounds = [IntegerVar(lb=[0] * len(ub), ub=ub, name="k")]
         if n_comp:
             bounds.append(CategoricalVar(valid_sets=[COMP_SET] * n_comp, name="c"))
+        if multi:
+            bounds.append(IntegerVar(lb=[0] * len(ub), ub=[n - 1 for n in n_ops], name="o"))
 
         class P(Problem):
             def __init__(self):
@@ -239,7 +373,8 @@ class Exploration:
                 if ev._abort or (time.time() - ev.t0) > ev.budget_s + WATCHDOG_GRACE_S:
                     raise _Abort()
                 d = self.decode_solution(x)
-                g = tech.vector_to_genome([int(v) for v in np.atleast_1d(d["k"])], list(d["c"]) if n_comp else None)
+                g = tech.vector_to_genome([int(v) for v in np.atleast_1d(d["k"])], list(d["c"]) if n_comp else None,
+                                          [int(v) for v in np.atleast_1d(d["o"])] if multi else None)
                 return ev.evaluate(g, "search")["fitness"]
 
         prob = P()
@@ -252,6 +387,10 @@ class Exploration:
             vec = list(prob.bounds[0].encode(ks))
             if n_comp:
                 vec += list(prob.bounds[1].encode(cs))
+            if multi:
+                names = [[op for op, _ in tech.ops_of(gene)] for gene in tech.genes]
+                picked = [g.get(gene["site"], {}).get("op") for gene in tech.genes]
+                vec += list(prob.bounds[-1].encode([n.index(o) if o in n else 0 for n, o in zip(names, picked)]))
             return np.array(vec, dtype=float)
 
         starts = None
@@ -304,7 +443,7 @@ class Exploration:
             self._exhaustive()
         else:
             if self.do_sweep:
-                sweep = tech.single_site_genomes()[:SWEEP_LIMIT]
+                sweep = tech.single_site_genomes()[:min(SWEEP_LIMIT, max(1, self.budget_fe // 2))]
                 self._parallel(sweep, "sweep")
             strategy = self.algorithm
             if self.algorithm == "random":
@@ -313,9 +452,13 @@ class Exploration:
                 self._greedy()
             else:
                 if not self.warm:
-                    feas = sorted((r for r in self.archive if r["feasible"] and r["cost"] is not None), key=lambda r: r["cost"])
-                    self.warm = [r["genome"] for r in feas[:POP_SIZE // 2]]
-                self._mealpy()
+                    feas = sorted((r for r in self.archive if r["feasible"] and r["cost"] is not None),
+                                  key=lambda r: r["fitness"])
+                    self.warm = [r["genome"] for r in feas[:max(POP_SIZE, self.population) // 2]]
+                if self.algorithm == "NSGA2":
+                    self._nsga2()
+                else:
+                    self._mealpy()
         elapsed = time.time() - self.t0
         return self.summary(strategy, size, elapsed)
 
@@ -325,9 +468,14 @@ class Exploration:
                       key=lambda r: (r["cost"], r["errors"]["wce"] if r["errors"] else 0, r["n"]))
 
     def front(self) -> List[Dict[str, Any]]:
+        """Non-dominated feasible points on (cost, power, depth)."""
+        return front_of(self.archive)
+
+    def error_front(self) -> List[Dict[str, Any]]:
+        """Cost against the primary error metric."""
         pts = [(r["cost"], r["errors"].get(self.primary, 0.0), r) for r in self.archive
                if r["cost"] is not None and r["errors"]]
-        return [r for _, _, r in pareto(pts)]
+        return [p[-1] for p in pareto(pts)]
 
     def explanation(self) -> Dict[str, Any]:
         """Per-site table: cost saved and error added per unit of k (one-site sweep), use among the best genomes."""
@@ -376,10 +524,11 @@ class Exploration:
     def summary(self, strategy: str, size: int, elapsed: float) -> Dict[str, Any]:
         feas = self.feasible()
         best = feas[0] if feas else None
-        front = self.front()
+        front, efront = self.front(), self.error_front()
         limit = self.ev.limits.get(self.primary)
-        hv = hypervolume([(r["cost"], r["errors"].get(self.primary, 0.0), None) for r in front], self.ev.base_cost,
-                         limit or max([r["errors"].get(self.primary, 0.0) for r in front] + [1.0]))
+        hv_err = hypervolume([(r["cost"], r["errors"].get(self.primary, 0.0), None) for r in efront], self.ev.base_cost,
+                             limit or max([r["errors"].get(self.primary, 0.0) for r in efront] + [1.0]))
+        hv = front_hypervolume(front, self._reference())
         conv = []
         b = math.inf
         for r in sorted(self.archive, key=lambda r: r["n"]):
@@ -394,7 +543,7 @@ class Exploration:
         def slim(r):
             if r is None:
                 return None
-            return {k: r[k] for k in ("n", "genome", "describe", "path", "cost", "lcs", "luts", "dsps", "carry4", "errors", "feasible")}
+            return {k: r.get(k) for k in SLIM_KEYS}
 
         evals_to_95 = None
         if best and best["cost"] < self.ev.base_cost:
@@ -407,6 +556,8 @@ class Exploration:
             "evaluations": len(self.archive), "calls": self.calls, "time_s": round(elapsed, 1),
             "base_cost": self.ev.base_cost, "best": slim(best),
             "feasible_points": len(feas), "front": [slim(r) for r in front], "hypervolume": round(hv, 5),
+            "objectives": ["cost", "power_mw", "depth"], "reference": list(self._reference()),
+            "error_front": [slim(r) for r in efront], "hypervolume_error": round(hv_err, 5),
             "evals_to_95pct": evals_to_95, "convergence": conv, "archive": str(arch_path),
             "explanation": self.explanation() if self.tech.genes else None,
             "ranked": [slim(r) for r in feas[:8]],

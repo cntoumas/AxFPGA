@@ -7,13 +7,12 @@ import random
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
-
-import numpy as np
+from typing import Any, Callable, Dict, List, Optional
 
 from axfpga.activity_power import run_vector_sim
 from axfpga.estimator import FpgaEstimator
-from axfpga.explore.evaluate import DSP_LC_WEIGHT, error_metrics, violations
+from axfpga.acceptance import cost
+from axfpga.explore.evaluate import error_metrics, violations
 from axfpga.quality.metrics import decoded
 
 DESIGN_VECTORS = 2048
@@ -39,7 +38,8 @@ class DesignEvaluator:
             self.vectors = [{n: rnd.getrandbits(w) for n, w in sim_kw["inputs"]} for _ in range(n_vectors)]
             self.stimulus = "random vectors"
         self.base = base
-        self.base_cost = base["estimated_lcs"] + DSP_LC_WEIGHT * base["dsps"]
+        self.base_cost = cost(base)
+        self.base_objectives = (float(self.base_cost), 0.0, float(base.get("logic_levels") or 0))
         self.exact_rows = self._sim(exact_top_v, "exact")
         if self.exact_rows is None:
             raise RuntimeError("exact design does not simulate")
@@ -81,7 +81,7 @@ class DesignEvaluator:
                 try:
                     c = self.estimator.evaluate_netlist(Path(cand_v), top_module=self.top)
                     rec.update(lcs=c["estimated_lcs"], luts=c["total_luts"], dsps=c["dsps"], carry4=c["carry4"],
-                               cost=c["estimated_lcs"] + DSP_LC_WEIGHT * c["dsps"])
+                               cost=cost(c), depth=int(c.get("logic_levels") or 0), power_mw=None)
                 except Exception as exc:
                     rec.update(ok=False, feasible=False, violations=[f"synthesis failed: {exc}"[:200]], violation=1e6)
         rec["key"] = key

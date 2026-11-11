@@ -8,7 +8,7 @@ import pytest
 
 from axfpga.cone_interface import parse_cone_interface
 from axfpga.estimator import FpgaEstimator
-from axfpga.explore.evaluate import DSP_LC_WEIGHT, ConeEvaluator, error_metrics, remap
+from axfpga.explore.evaluate import ConeEvaluator, error_metrics, remap
 
 needs_iverilog = pytest.mark.skipif(shutil.which("iverilog") is None, reason="iverilog not installed")
 
@@ -72,15 +72,6 @@ def test_sign_magnitude_format_error_is_the_decoded_difference(tmp_path):
     # -0 (0x8000) against +0: decoded error 0; mag 3 negative against positive: error 6
     r = _wce(tmp_path / "f", "sm16q9", "a", "(a == 16'd0) ? 16'h8000 : (a == 16'd3) ? 16'h8003 : a", [0, 3, 9])
     assert r["wce"] == 6.0
-
-
-def test_dsp_weighted_cost_never_prefers_logic_over_dsp_blocks():
-    """A LUT-mapped candidate of a DSP cone (no DSP, +1200 LC) must not look cheaper than the DSP cone, while a candidate"""
-    def cost(lcs, dsps):
-        return lcs + DSP_LC_WEIGHT * dsps
-    assert cost(1229, 0) > cost(32, 26)                      # fft64: 26 DSP blocks + 32 LC against a 1229-LC soft version
-    assert cost(80, 1) < cost(71, 4)                         # multiplier 32b: narrowed to one block for a few more LC
-    assert cost(300, 0) > cost(71, 4)                        # ... but not by swapping them for 300 LC of logic
 
 
 @pytest.mark.parametrize("nodsp, expect_dsp", [(False, True), (True, False)])

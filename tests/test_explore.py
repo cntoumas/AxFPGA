@@ -9,8 +9,9 @@ import numpy as np
 import pytest
 
 from axfpga.explore.evaluate import error_metrics, violations
-from axfpga.explore.search import Exploration, hypervolume, pareto
-from axfpga.explore.techniques import COMP_SET, CatalogTechnique, SiteOpsTechnique, genome_key
+from axfpga.explore.search import Exploration, front_of, hypervolume, pareto
+from axfpga.explore.stage import goal_key
+from axfpga.explore.techniques import COMP_SET, CatalogTechnique, JointTechnique, genome_key
 
 TOY = """module toy(a, b, sa, sb, p, s, sp);
   input [5:0] a;
@@ -82,19 +83,20 @@ def test_sites_and_operators_match_models(tmp_path):
     assert ids[add]["ops"] == ["trunc", "loa", "nibble"] and "ppg" in ids[muls[0]]["ops"]
     genomes = {"loa2": {add: {"op": "loa", "k": 2}}, "nib1": {add: {"op": "nibble", "k": 1}},
                "ppg4": {muls[0]: {"op": "ppg", "k": 4}}, "sppg4": {muls[1]: {"op": "ppg", "k": 4}},
-               "wire2": {"wire@a": {"op": "wire", "k": 2, "comp": "mid"}}, "out2": {"out@s": {"op": "out", "k": 2, "comp": "mid"}}}
+               "wire2": {"wire@a": {"op": "wire", "k": 2, "comp": "mid"}}, "out2": {"out@s": {"op": "out", "k": 2, "comp": "mid"}},
+               "mixed": {add: {"op": "loa", "k": 2}, muls[0]: {"op": "ppg", "k": 4}, muls[1]: {"op": "ppg", "k": 4}}}
     res = _apply(tmp_path, genomes)
     assert not res["errors"]
 
     def model(name, a, b):
         p, s, sp = a * b, a + b, _sgn(a, 6) * _sgn(b, 6)
-        if name == "loa2":
+        if name in ("loa2", "mixed"):
             s = (((a >> 2) + (b >> 2) + ((a >> 1) & (b >> 1) & 1)) << 2) | ((a | b) & 3)
         if name == "nib1":
             s = (((a & 15) + (b & 15)) & 15) | (((a >> 4) + (b >> 4)) << 4)
-        if name == "ppg4":
+        if name in ("ppg4", "mixed"):
             p = _ppg_u(a, b, 4)
-        if name == "sppg4":
+        if name in ("sppg4", "mixed"):
             sp = _ppg_s(a, b, 4)
         if name == "wire2":
             aa = (a & ~3) | 2
@@ -126,6 +128,24 @@ def test_pareto_and_hypervolume():
     assert hypervolume([], 10, 1) == 0.0
 
 
+def test_pareto_and_hypervolume_with_three_objectives():
+    pts = [(10, 5, 3, "a"), (8, 7, 3, "b"), (10, 5, 4, "dominated"), (12, 1, 9, "c"), (8, 7, 3, "duplicate")]
+    assert [p[-1] for p in pareto(pts)] == ["b", "a", "c"]
+    assert hypervolume([(5, 5, 5, None)], 10, 10, 10) == pytest.approx(0.125)
+    # two boxes of 0.5 x 0.5 x 0.8 and 0.8 x 0.5 x 0.5 overlap in 0.5 x 0.5 x 0.5
+    assert hypervolume([(5, 5, 2, None), (2, 5, 5, None)], 10, 10, 10) == pytest.approx(0.2 + 0.2 - 0.125)
+    assert hypervolume([(11, 1, 1, None)], 10, 10, 10) == 0.0          # worse than the reference in one objective
+
+
+def test_front_and_goal_order():
+    rows = [{"id": "a", "objectives": [10, 2.0, 5], "errors": {"wce": 1}}, {"id": "b", "objectives": [12, 1.0, 5], "errors": {"wce": 1}},
+            {"id": "c", "objectives": [12, 3.0, 3], "errors": {"wce": 1}}, {"id": "d", "objectives": [13, 3.0, 5], "errors": {"wce": 0}},
+            {"id": "e", "objectives": None}]
+    front = front_of(rows)
+    assert {r["id"] for r in front} == {"a", "b", "c"}
+    assert [min(front, key=lambda r: goal_key(r, g))["id"] for g in ("area", "power", "timing")] == ["a", "b", "c"]
+
+
 def test_genome_key_ignores_untouched_sites():
     assert genome_key({"x": {"op": "trunc", "k": 0}, "y": {"op": "trunc", "k": 2}}) == genome_key({"y": {"op": "trunc", "k": 2}})
 
@@ -152,9 +172,9 @@ class _FakeEval:
         return rec["cost"] if rec["feasible"] else 1000.0
 
 
-class _JsonTech(SiteOpsTechnique):
+class _JsonTech(JointTechnique):
     def __init__(self, sites):
-        super().__init__("trunc", sites, Path("unused.v"), "m", None)
+        super().__init__(sites, Path("unused.v"), "m", None)
 
     def materialize(self, genomes, out_dir):
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -177,7 +197,7 @@ def test_exhaustive_when_space_fits_budget(tmp_path):
     assert s["best"]["cost"] == 85
 
 
-@pytest.mark.parametrize("algo", ["EliteSingleGA", "OriginalSA", "random", "greedy"])
+@pytest.mark.parametrize("algo", ["NSGA2", "OriginalTS", "EliteSingleGA", "OriginalSA", "random", "greedy"])
 def test_search_finds_feasible_optimum_and_is_seeded(tmp_path, algo):
     t = _JsonTech(SITES)
     s1 = Exploration(t, _FakeEval(), tmp_path / "a", algorithm=algo, budget_fe=60, jobs=1, seed=3, sweep=False).run()
@@ -201,6 +221,65 @@ def test_catalog_enumerates_every_candidate(tmp_path):
 def test_output_site_survives_the_site_cap():
     sites = [{"id": f"add@x:{i}", "kind": "add", "ops": ["trunc"], "max_k": 3, "weight": 100 - i, "y_width": 8} for i in range(50)]
     sites.append({"id": "out@y", "kind": "out", "ops": ["out"], "max_k": 7, "weight": 8, "y_width": 8})
-    t = SiteOpsTechnique("trunc", sites, Path("unused.v"), "m", "y", max_sites=40)
+    t = JointTechnique(sites, Path("unused.v"), "m", "y", max_sites=40)
     ids = [g["site"] for g in t.genes]
     assert len(ids) == 40 and "out@y" in ids
+
+
+MIXED = [{"id": "add@x:0", "kind": "add", "ops": ["trunc", "loa", "nibble"], "max_k": 6, "max_loa": 6, "max_nibble": 1,
+          "weight": 9, "y_width": 8},
+         {"id": "mul@x:1", "kind": "mul", "ops": ["trunc", "ppg"], "max_k": 4, "max_ppg": 10, "weight": 8, "y_width": 16},
+         {"id": "out@y", "kind": "out", "ops": ["out"], "max_k": 7, "weight": 8, "y_width": 8}]
+
+
+def test_joint_genes_choose_operator_depth_and_correction():
+    t = JointTechnique(MIXED, Path("unused.v"), "m", "y")
+    assert [[op for op, _ in t.ops_of(g)] for g in t.genes] == [["trunc", "loa", "nibble"], ["trunc", "ppg"], ["out"]]
+    assert t.size() == (1 + 6 * 2 + 6 + 1) * (1 + 4 * 2 + 10) * (1 + 7 * 2)
+    g = t.vector_to_genome([5, 9, 0], ["mid", "mid", "zero"], [1, 1, 0])
+    assert g == {"add@x:0": {"op": "loa", "k": 5, "comp": "zero"},          # LOA takes no correction
+                 "mul@x:1": {"op": "ppg", "k": 9, "comp": "zero"}}           # depth 0 leaves the output site exact
+    assert t.vector_to_genome([5, 9, 3], ["mid", "zero", "mid"], [2, 0, 0]) == {
+        "add@x:0": {"op": "nibble", "k": 1, "comp": "zero"},                 # depth clipped to the operator's maximum
+        "mul@x:1": {"op": "trunc", "k": 4, "comp": "zero"}, "out@y": {"op": "out", "k": 3, "comp": "mid"}}
+    singles = t.single_site_genomes()
+    assert {(sid, v["op"]) for g in singles for sid, v in g.items()} == {
+        ("add@x:0", "trunc"), ("add@x:0", "loa"), ("add@x:0", "nibble"), ("mul@x:1", "trunc"), ("mul@x:1", "ppg"), ("out@y", "out")}
+    assert JointTechnique(MIXED, Path("unused.v"), "m", "y", only=["loa"]).size() == 1 + 6
+
+
+class _ThreeObjectives(_FakeEval):
+    """Truncation is cheap, LOA is shallow, pruning saves power: the three corners need different operators."""
+    base_objectives = (100.0, 10.0, 8.0)
+
+    def evaluate(self, path):
+        g = json.loads(Path(path).read_text())
+        err = float(sum(v["k"] for v in g.values()))
+        feas = err <= 6
+        k = {op: sum(v["k"] for v in g.values() if v["op"] == op) for op in ("trunc", "loa", "nibble", "ppg", "out")}
+        rec = {"ok": True, "feasible": feas, "errors": {"wce": err}, "violation": 0 if feas else err - 6,
+               "violations": [] if feas else ["wce"], "cost": None, "lcs": None, "luts": None, "dsps": 0, "carry4": 0}
+        if feas:
+            rec.update(cost=100 - 6 * k["trunc"] - 2 * k["out"] - k["loa"] - k["ppg"], power_mw=10 - 1.2 * k["ppg"] - 0.2 * k["trunc"],
+                       depth=8 - k["loa"] - 2 * k["nibble"])
+        return rec
+
+    def objectives(self, rec):
+        return float(rec["cost"]), float(rec["power_mw"]), float(rec["depth"])
+
+    def fitness(self, rec):
+        return sum(o / b for o, b in zip(self.objectives(rec), self.base_objectives)) if rec["feasible"] else 1000.0
+
+
+def test_nsga2_front_mixes_operators_and_is_seeded(tmp_path):
+    def run(d):
+        t = _JsonTech(MIXED)
+        return Exploration(t, _ThreeObjectives(), tmp_path / d, algorithm="NSGA2", budget_fe=400, jobs=1, seed=5,
+                           population=20).run()
+    s1, s2 = run("a"), run("b")
+    front = s1["front"]
+    assert len(front) >= 3 and all(r["feasible"] for r in front)
+    assert [r["objectives"] for r in front] == [r["objectives"] for r in s2["front"]]            # same seed, same front
+    assert any(len({v["op"] for v in r["genome"].values()}) >= 2 for r in front)                 # a point combining operators
+    assert min(r["cost"] for r in front) <= 70 and min(r["depth"] for r in front) <= 3           # area and timing corners
+    assert 0.0 < s1["hypervolume"] < 1.0 and s1["reference"] == [100.0, 10.0, 8.0]

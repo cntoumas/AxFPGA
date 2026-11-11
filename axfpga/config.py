@@ -57,9 +57,12 @@ GOALS = ("area", "power", "timing")
 class RunConfig:
     """Settings of one run, built once at the entry point and passed down."""
     goal: str = "area"                        # corner of the front that is selected
-    algorithm: str = "OriginalTS"
-    budget_fe: int = 300                      # evaluations per search
-    budget_s: float = 900.0                   # seconds per search
+    algorithm: str = "NSGA2"                  # "random" and "OriginalTS" are the baselines
+    budget_fe: int = 1000                     # evaluations of the joint search
+    budget_s: float = 1800.0                  # seconds of the joint search
+    population: int = 40
+    lut_budget_fe: int = 200                  # evaluations of the LUT refinement, shared by the refined points
+    lut_points: int = 8                       # front points that are refined
     seed: int = 1
     techniques: Optional[Tuple[str, ...]] = None   # None: every technique
     through_registers: bool = False           # also approximate arithmetic behind internal registers
@@ -79,7 +82,8 @@ class RunConfig:
         kw: Dict[str, Any] = {}
         for name, var, conv in (("goal", "AXFPGA_GOAL", str), ("algorithm", "AXFPGA_ALGORITHM", str),
                                 ("budget_fe", "AXFPGA_BUDGET_FE", int), ("budget_s", "AXFPGA_BUDGET_S", float),
-                                ("seed", "AXFPGA_SEED", int), ("jobs", "AXFPGA_JOBS", int)):
+                                ("seed", "AXFPGA_SEED", int), ("jobs", "AXFPGA_JOBS", int),
+                                ("population", "AXFPGA_POPULATION", int), ("lut_budget_fe", "AXFPGA_LUT_BUDGET_FE", int)):
             if env.get(var, "").strip():
                 kw[name] = conv(env[var].strip())
         techs = tuple(t.strip() for t in env.get("AXFPGA_TECHNIQUES", "").split(",") if t.strip())

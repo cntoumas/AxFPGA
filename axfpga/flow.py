@@ -23,6 +23,11 @@ from axfpga.sdc_generator import SdcGenerator
 logger = logging.getLogger("axc_flow")
 
 
+def default_jobs() -> Optional[int]:
+    """Up to 8 parallel evaluations unless AXFPGA_JOBS decides."""
+    return None if os.environ.get("AXFPGA_JOBS", "").strip() else min(8, os.cpu_count() or 1)
+
+
 class AxcFlow:
     """Full-flow execution manager."""
 
@@ -59,7 +64,7 @@ class AxcFlow:
         self.stimulus = str(Path(stimulus_file).resolve()) if stimulus_file else None   # overrides axc_stimulus
         self.plugin = str(Path(plugin).resolve()) if plugin else None                   # overrides axc_plugin
         self.seed = seed                                                                # overrides axc_seed
-        self.config = config or RunConfig.from_env(jobs=min(8, os.cpu_count() or 1))
+        self.config = config or RunConfig.from_env(jobs=default_jobs())
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
     @staticmethod
@@ -215,7 +220,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         dsp=(args.dsp == "on") and not args.nodsp,
         config=RunConfig.from_env(goal=args.goal, algorithm=args.algorithm, budget_fe=args.budget,
                                   budget_s=args.time_budget, seed=args.search_seed,
-                                  jobs=args.jobs or min(8, os.cpu_count() or 1),
+                                  jobs=args.jobs or default_jobs(),
                                   through_registers=args.through_registers),
     )
     sys.stdout.flush()

@@ -98,3 +98,62 @@ def test_proof_policy(tmp_path, proof, outcome):
     acc, a, _ = _check(tmp_path, proof=proof)
     assert acc.prove(a).outcome == outcome
     assert (a.gate == "proof") is (outcome == REJECTED)
+
+
+def _walk_setup(tmp_path, verdicts, proofs=None):
+    """Points p0..pn with errors 8, 6, 4, 2, 1; verdicts[i] is the gate that rejects point i (None passes)."""
+    from axfpga.acceptance import Attempt
+    from axfpga.pipeline import _walk
+    rows = [{"name": f"p{i}", "errors": {"wce": e}} for i, e in enumerate((8, 6, 4, 2, 1))]
+    proofs = proofs or {}
+    acc = Acceptance(EXACT, Tools(synth=None, control_ok=None, measure=None,
+                                  prove=lambda top, cone: proofs.get(top.name, ("PROVEN", "PROVEN"))))
+    seen = []
+
+    def check(row, i):
+        seen.append(row["name"])
+        a = Attempt(row["name"], "raw", Path(row["name"]), tmp_path / "m.v", tmp_path / "m.json")
+        gate = verdicts.get(row["name"])
+        if gate:
+            return a.reject(gate, f"{gate} failed")
+        a.outcome = PASSED
+        return a
+
+    return lambda tries=5: _walk(rows, check, acc, tries, "wce"), seen
+
+
+def test_walk_takes_the_first_point_that_passes(tmp_path):
+    walk, seen = _walk_setup(tmp_path, {})
+    a, out = walk()
+    assert a.candidate == "p0" and a.outcome == ACCEPTED and seen == ["p0"] and out["passed"]
+
+
+def test_walk_halves_the_error_after_a_quality_failure(tmp_path):
+    walk, seen = _walk_setup(tmp_path, {"p0": "quality"})
+    a, _ = walk()
+    assert seen == ["p0", "p2"] and a.candidate == "p2"          # p1 (error 6) is above half of 8
+
+
+def test_walk_moves_to_the_next_point_after_a_falsified_proof_or_no_savings(tmp_path):
+    walk, seen = _walk_setup(tmp_path, {"p1": "savings"}, proofs={"p0": ("PROVEN", "FALSIFIED")})
+    a, out = walk()
+    assert seen == ["p0", "p1", "p2"] and a.candidate == "p2"
+    assert out["reasons"] == ["formal control=PROVEN, WCE=FALSIFIED", "savings failed"]
+
+
+def test_walk_stops_after_the_allowed_tries(tmp_path):
+    walk, seen = _walk_setup(tmp_path, {f"p{i}": "savings" for i in range(5)})
+    a, out = walk(tries=3)
+    assert a is None and seen == ["p0", "p1", "p2"] and out["tries"] == 3 and not out["passed"]
+
+
+@pytest.mark.parametrize("goal, res, ok", [
+    ("timing", {"estimated_lcs": 100, "total_luts": 80, "dsps": 2, "logic_levels": 5}, True),     # shallower, same area
+    ("timing", {"estimated_lcs": 101, "total_luts": 80, "dsps": 2, "logic_levels": 3}, False),    # never at more area
+    ("timing", {"estimated_lcs": 100, "total_luts": 80, "dsps": 2, "logic_levels": 9}, False),
+    ("power", {"estimated_lcs": 100, "total_luts": 80, "dsps": 2, "logic_levels": 9}, True),
+    ("area", {"estimated_lcs": 100, "total_luts": 80, "dsps": 2, "logic_levels": 5}, False),
+])
+def test_first_gate_follows_the_goal(goal, res, ok):
+    from axfpga.acceptance import improves
+    assert improves(res, dict(EXACT, logic_levels=9), goal) is ok

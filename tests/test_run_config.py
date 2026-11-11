@@ -6,7 +6,7 @@ from axfpga.config import RunConfig
 
 def test_environment_then_arguments(monkeypatch):
     for var in ("AXFPGA_GOAL", "AXFPGA_ALGORITHM", "AXFPGA_BUDGET_FE", "AXFPGA_BUDGET_S", "AXFPGA_SEED", "AXFPGA_JOBS",
-                "AXFPGA_TECHNIQUES", "AXFPGA_THROUGH_REGISTERS"):
+                "AXFPGA_TECHNIQUES", "AXFPGA_THROUGH_REGISTERS", "AXFPGA_POPULATION", "AXFPGA_LUT_BUDGET_FE"):
         monkeypatch.delenv(var, raising=False)
     assert RunConfig.from_env() == RunConfig()
     monkeypatch.setenv("AXFPGA_BUDGET_FE", "50")

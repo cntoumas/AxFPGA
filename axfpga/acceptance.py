@@ -27,6 +27,17 @@ def saves(res: Dict[str, Any], exact: Dict[str, Any]) -> bool:
                                        and res["total_luts"] < exact["total_luts"])
 
 
+def improves(res: Dict[str, Any], exact: Dict[str, Any], goal: str = "area") -> bool:
+    """The first gate: area must be saved; power and timing goals must not cost area."""
+    if goal == "area":
+        return saves(res, exact)
+    if res["dsps"] > exact["dsps"] or cost(res) > cost(exact):
+        return False
+    if goal == "timing":
+        return res.get("logic_levels", 0) < exact.get("logic_levels", 0) or saves(res, exact)
+    return True          # power: selected on the Cone's activity power; the whole-design figure is reported
+
+
 def no_savings_reason(res: Dict[str, Any], exact: Dict[str, Any]) -> str:
     if res["dsps"] > exact["dsps"]:
         return f"uses more DSP blocks than the exact design (DSP {exact['dsps']}->{res['dsps']})"
@@ -93,7 +104,8 @@ class Attempt:
             rec.update(gate=self.gate, reason=self.reason)
         if self.res is not None:
             rec.update(lcs=self.res["estimated_lcs"], luts=self.res["total_luts"], savings_ok=self.savings_ok)
-        rec["err_ok"] = self.err_ok
+        if self.err_ok is not None:
+            rec["err_ok"] = self.err_ok
         if self.measured is not None:
             e = self.measured.errs
             rec.update(wce=e["wce"], med=e["med"], mred_pct=e["mred"] * 100.0, app_value=self.measured.app["value"])
@@ -106,8 +118,8 @@ class Attempt:
 class Acceptance:
     """Decides whether a candidate design may replace the exact one."""
 
-    def __init__(self, exact_res: Dict[str, Any], tools: Tools):
-        self.exact_res, self.tools = exact_res, tools
+    def __init__(self, exact_res: Dict[str, Any], tools: Tools, goal: str = "area"):
+        self.exact_res, self.tools, self.goal = exact_res, tools, goal
 
     def check(self, top_v: Path, label: str, variant: str, work: Path, key: str,
               cone_v: Optional[Path] = None, info: Optional[Dict[str, Any]] = None) -> Attempt:
@@ -115,7 +127,7 @@ class Acceptance:
         a = Attempt(label, variant, Path(top_v), Path(work) / "approx_mapped.v", Path(work) / "approx_mapped.json",
                     cone_v, info=dict(info or {}))
         a.res = self.tools.synth(a.top_v, a.map_v, a.map_j)
-        a.savings_ok = saves(a.res, self.exact_res)
+        a.savings_ok = improves(a.res, self.exact_res, self.goal)
         if not a.savings_ok:
             return a.reject("savings", no_savings_reason(a.res, self.exact_res))
         control = self.tools.control_ok(a.top_v)

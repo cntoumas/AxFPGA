@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 DESIGNS = ("image_pipeline", "kinematics_fwd_bhv", "fir_filter", "multiplier_16b")
-ALGOS = ("EliteSingleGA", "OriginalSA", "OriginalTS", "JADE", "OriginalACOR", "random", "greedy")
+ALGOS = ("NSGA2", "random", "OriginalTS")      # the default and its two baselines
 # union of the two earlier comparisons (algorithms + ga_family)
 ALL_ALGOS = ("OriginalTS", "OriginalSA", "OriginalACOR", "JADE", "BaseGA", "SingleGA", "EliteSingleGA", "MultiGA",
              "EliteMultiGA", "OriginalES", "OriginalEP", "CMA_ES", "OriginalSHADE", "L_SHADE", "SADE", "OriginalCRO",
@@ -53,14 +53,14 @@ def run_one(job: Dict[str, Any]) -> Dict[str, Any]:
         from axfpga.explore.evaluate import ConeEvaluator
         from axfpga.explore.search import Exploration
         from axfpga.explore.stage import list_cone_sites
-        from axfpga.explore.techniques import SiteOpsTechnique
+        from axfpga.explore.techniques import JointTechnique
 
         work = Path(job["work"])
         est = FpgaEstimator(family="xc7", device="xc7z010")
         meta = Path(job["meta"]) if job["meta"] and Path(job["meta"]).exists() else None
         ev = ConeEvaluator(Path(job["cone"]), meta, work / "eval", est, job["limits"])
         sites = list_cone_sites(ev.exact_v, ev.top, ev.rel, work / "sites")
-        tech = SiteOpsTechnique("trunc", sites, ev.exact_v, ev.top, ev.rel)
+        tech = JointTechnique(sites, ev.exact_v, ev.top, ev.rel)
         primary = "med" if "wce" not in job["limits"] else "wce"
         s = Exploration(tech, ev, work / "run", algorithm=job["algo"], budget_fe=job["budget"],
                         budget_s=job["budget_s"], seed=job["seed"], jobs=job["jobs"], primary=primary, sweep=False).run()
@@ -155,9 +155,9 @@ def summarize(rows: List[Dict[str, Any]], out: Path) -> Dict[str, Any]:
     meta_algos = [a for a in algos if a not in ("random", "greedy")]
     winner = min(meta_algos, key=lambda a: (mean_rank[a], -statistics.mean(table[(d, a)]["hv_mean"] for d in designs)))
     md = ["# Search-algorithm comparison", "",
-          f"Technique: truncation (operands, named wires, output bus) on the extracted cone. Budget {rows[0]['evaluations'] if rows else 0}-ish "
+          f"Space: the joint per-site genome (truncation, LOA, carry cut, partial-product pruning) on the extracted cone. Budget {rows[0]['evaluations'] if rows else 0}-ish "
           "evaluations per run; seeds per algorithm as listed in runs.json. Saving = cone cost (LC + 20 x DSP48) saved by the best "
-          "feasible point. HV = hypervolume of the cost/error Pareto front (reference exact cost x error limit, normalized).", "",
+          "feasible point. HV = hypervolume of the feasible (cost, power, depth) front against the exact cone, normalized.", "",
           "| Design | Algorithm | Saving % mean | std | best | HV mean | evals to 95 % |", "|:--|:--|--:|--:|--:|--:|--:|"]
     for d in designs:
         for a in algos:
@@ -227,10 +227,10 @@ def main() -> None:
     ap.add_argument("--work", default="build/explore_algos")
     ap.add_argument("--designs", default=",".join(DESIGNS))
     ap.add_argument("--algos", default=",".join(ALGOS))
-    ap.add_argument("--seeds", type=int, default=5)
+    ap.add_argument("--seeds", type=int, default=10)
     ap.add_argument("--seed-start", type=int, default=1, help="first seed (fresh seeds: not the ones that chose the default)")
-    ap.add_argument("--budget", type=int, default=200)
-    ap.add_argument("--budget-s", type=float, default=900)
+    ap.add_argument("--budget", type=int, default=1000)
+    ap.add_argument("--budget-s", type=float, default=1800)
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--parallel", type=int, default=4)
     ap.add_argument("--summarize-only", action="store_true")
