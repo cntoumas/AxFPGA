@@ -56,6 +56,10 @@
         "variant": { "type": "string" },
         "outcome": { "enum": ["accepted", "rejected", "passed checks"] },
         "reason": { "type": "string" },
+        "gate": { "enum": ["savings", "control", "quality", "held-out", "proof"], "description": "The gate that rejected the attempt." },
+        "technique": { "type": "string" },
+        "genome": { "type": "object", "description": "Per Site: operator, depth and correction constant." },
+        "search_objectives": { "type": ["array", "null"], "items": { "type": "number" }, "description": "Cone cost, activity power (mW) and logic depth seen by the search." },
         "savings_ok": { "type": "boolean" },
         "err_ok": { "type": "boolean" },
         "lcs": { "type": "integer" },
@@ -97,7 +101,9 @@
           },
           "additionalProperties": false
         },
-        "reason": { "type": "string", "description": "Empty for certified designs with an approximation; otherwise why the tier is not certified." }
+        "reason": { "type": "string", "description": "Empty for certified designs with an approximation; otherwise why the tier is not certified." },
+        "error_guarantee": { "enum": ["proven", "bounded", "measured", "exact"],
+                             "description": "How the worst-case error is backed: proven or bounded by SAT, measured on the stimulus (MED and ER are always measured), or exact design." }
       },
       "additionalProperties": false
     },
@@ -113,16 +119,27 @@
         "top": { "type": "string" },
         "device": { "type": "string" },
         "dsp_inference": { "type": "boolean", "description": "false when synthesized with -nodsp (Phase 4; absent in earlier results)" },
-        "tournament": {
+        "exploration": {
           "type": ["object", "null"],
-          "description": "Cone candidate leaderboard of the pyALS Tournament (Phase 5); null when the design-level PPG path decided or no cone was extracted",
+          "description": "The search: one entry per pool of points (the joint Cone search, design-level techniques).",
           "properties": {
-            "baseline_lcs": { "type": "integer" }, "baseline_luts": { "type": "integer" }, "samples": { "type": "integer" },
-            "bound": { "type": "number" }, "metric": { "type": "string" },
-            "entries": { "type": "array", "items": { "type": "object",
-              "required": ["name", "error", "within_bound"],
-              "properties": { "name": { "type": "string" }, "error": { "type": "number" }, "within_bound": { "type": "boolean" },
-                              "lcs": { "type": ["integer", "null"] }, "luts": { "type": ["integer", "null"] } } } }
+            "algorithm": { "type": "string" },
+            "goal": { "enum": ["area", "power", "timing"] },
+            "primary_metric": { "type": "string" },
+            "limits": { "type": "object" },
+            "base_cost": { "type": "number" },
+            "winner": { "type": ["object", "null"] },
+            "techniques": { "type": "array", "items": { "type": "object",
+              "properties": {
+                "technique": { "type": "string" }, "strategy": { "type": "string" }, "evaluations": { "type": "integer" },
+                "failed_evaluations": { "type": "integer" },
+                "objectives": { "type": "array", "items": { "type": "string" } },
+                "reference": { "type": "array", "items": { "type": "number" }, "description": "Objectives of the exact Cone." },
+                "front": { "type": "array", "description": "Non-dominated feasible points, in the order of the goal." },
+                "corners": { "type": "object", "description": "Best point per goal." },
+                "hypervolume": { "type": "number" },
+                "lut_refinement": { "type": "object" },
+                "check": { "type": "object", "description": "Whole-design walk: tries, passed, reject reasons." } } } }
           }
         },
         "engine": { "type": "string" },

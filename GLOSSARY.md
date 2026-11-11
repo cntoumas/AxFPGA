@@ -4,20 +4,30 @@ Domain terms used across AxFPGA. Code names follow these terms.
 
 **Cone**: the safe combinational region extracted for approximation: logic that drives `(* axc_relax *)` signals and no `(* axc_precise *)` signal (`C_safe = C_relax \ C_precise`). Produced by `ConeExtractor` as `extracted_cone.v`.
 
-**Cone Interface**: the module name, ports, bus ranges, relaxed output and its signedness of a Cone. Parsed once by `axfpga/cone_interface.py` so the Tournament and every Generator agree on the relaxed output.
+**Cone Interface**: the module name, ports, bus ranges, relaxed output and its signedness of a Cone. Parsed once by `axfpga/cone_interface.py` so every step agrees on the relaxed output.
 
-**Bound**: the maximum error allowed on the relaxed output, from `axc_bound` (or `--bound`). A Candidate qualifies only if its measured error is at most the Bound.
+**Bound**: the maximum error allowed on the relaxed output, from `axc_bound` (or `--bound`). A design qualifies only if its error is at most the Bound.
 
-**Metric**: the error measure the Bound applies to: `MED`, `WCE` or `ER`, from `axc_metric`.
+**Metric**: the error measure the Bound applies to: `WCE`, `MED` or `ER`, from `axc_metric`.
 
-**Candidate**: one approximate netlist of a Cone, proposed by a Generator.
+**Site**: one place in the Cone where an approximation can be applied: an adder, a multiplier, a named wire or the output bus. Listed by `axfpga/explore/ops.py`.
 
-**Generator**: a callable `(iface, work_dir, bound) -> list[candidate]` that proposes Candidates. `PyAlsBridge` is the production Generator.
+**Technique**: one kind of approximation. Per Site: truncation with a correction constant, lower-part OR adder, carry cut at 4-bit segments, partial-product pruning. Per LUT: approximate rewrite from the pyALS catalog. Whole-Cone: catalog rewrite, LUT pruning, output-bit pruning. Design level: partial-product pruning of array multipliers, truncation behind registers.
 
-**Tournament**: the module that simulates every Candidate against the exact Cone, scores qualifying ones in FPGA Logic Cells, and selects the Champion (`axfpga/tournament.py`).
+**Genome**: one point of the search space. For each Site: the Technique applied (or none), its depth and its correction constant.
 
-**Champion**: the Candidate the Tournament selects: it meets the Bound and reduces Logic Cells or LUTs versus the exact Cone, ranked by (Logic Cells, LUTs, error).
+**Candidate**: one approximate netlist of a Cone, produced from a Genome or taken from a whole-Cone family.
 
-**Fallback**: the Tournament's result when no Candidate both meets the Bound and saves resources: the exact Cone is returned and `Champion.fell_back` is true.
+**Logic Cells (LC)**: the area figure: `LUTs + 2 × CARRY4` after Yosys `synth_xilinx`. The cost adds 20 per DSP block.
 
-**Logic Cells (LC)**: the FPGA cost the Tournament minimises: `LUTs + 2 × CARRY4` as estimated from Yosys `synth_xilinx`.
+**Objectives**: what the search minimises for a Candidate that meets the Bound: cost, activity power of the Cone and logic depth.
+
+**Front**: the Candidates that meet the Bound and are not worse than another one in all three Objectives.
+
+**Goal**: the Objective the selected design minimises: `area` (default), `power` or `timing`. Ties are broken by the other Objectives, then by the error.
+
+**Acceptance**: the gates a design passes before it replaces the exact one, in order: savings, control integrity, quality constraints on the application stimulus, held-out stimulus, formal proof (`axfpga/acceptance.py`).
+
+**Attempt**: one design taken through the gates, with the gate that rejected it and the reason.
+
+**Certified**: the selected design has its precise outputs proven identical to the exact design and, when the Metric is `WCE`, its worst-case error proven within the Bound. `MED` and `ER` are reported as measured.

@@ -37,7 +37,9 @@ def test_record_has_reason_when_not_certified():
     rec = certification_record(P, "TIMEOUT")
     assert rec["tier"] == "uncertified" and "wce_bound=TIMEOUT" in rec["reason"]
     assert rec["proofs"] == {"control_equivalence": "PROVEN", "wce_bound": "TIMEOUT"}
-    assert certification_record(P, P) == {"tier": "certified", "proofs": {"control_equivalence": P, "wce_bound": P}, "reason": ""}
+    assert rec["reason"].startswith("not certified (timeout)") and rec["error_guarantee"] == "measured"
+    assert certification_record(P, P) == {"tier": "certified", "proofs": {"control_equivalence": P, "wce_bound": P}, "reason": "",
+                                          "error_guarantee": "proven"}
     assert certification_record("N/A (exact design kept)", "N/A (exact design kept)", exact_design=True)["tier"] == "certified"
 
 

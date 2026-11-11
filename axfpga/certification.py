@@ -60,7 +60,12 @@ def certification_record(formal_control: object, formal_wce: object, exact_desig
                if s is not ProofStatus.PROVEN]
         reason = ("; ".join(bad) + (" (holds for a bounded number of cycles only)" if tier is Certification.BOUNDED else
                                     " (no guarantee)"))
-    return {"tier": tier.value, "proofs": {"control_equivalence": ctrl.value, "wce_bound": wce.value}, "reason": reason}
+        if ProofStatus.TIMEOUT in (ctrl, wce):
+            reason = "not certified (timeout): " + reason
+    guarantee = ("exact" if exact_design else "proven" if wce is ProofStatus.PROVEN
+                 else "bounded" if wce is ProofStatus.BOUNDED else "measured")
+    return {"tier": tier.value, "proofs": {"control_equivalence": ctrl.value, "wce_bound": wce.value}, "reason": reason,
+            "error_guarantee": guarantee}
 
 
 def result_tier(result: dict) -> Certification:
