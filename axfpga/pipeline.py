@@ -626,7 +626,7 @@ def _whole_design_key(a: Attempt, goal: str) -> Tuple[Any, ...]:
 
 
 def _walk(rows: List[Dict[str, Any]], check, acc: Acceptance, tries: int, primary: str) -> Tuple[Optional[Attempt], Dict[str, Any]]:
-    """Check points in order until one is accepted: a quality failure halves the error allowed for the next point."""
+    """Check points in order until one is accepted: a failed check or proof halves the error allowed for the next point."""
     out: Dict[str, Any] = {"tries": 0, "passed": False, "reasons": []}
     cap: Optional[float] = None
     for row in rows:
@@ -645,8 +645,8 @@ def _walk(rows: List[Dict[str, Any]], check, acc: Acceptance, tries: int, primar
             out["passed"] = True
             return a, out
         out["reasons"].append(a.reason or "rejected")
-        if a.gate in ("control", "quality", "held-out"):
-            cap = err / 2.0
+        if a.gate in ("control", "quality", "held-out", "proof"):
+            cap = err / 2.0          # the search measures sampled error; a point of the same error would fail again
     return None, out
 
 

@@ -134,11 +134,23 @@ def test_walk_halves_the_error_after_a_quality_failure(tmp_path):
     assert seen == ["p0", "p2"] and a.candidate == "p2"          # p1 (error 6) is above half of 8
 
 
-def test_walk_moves_to_the_next_point_after_a_falsified_proof_or_no_savings(tmp_path):
-    walk, seen = _walk_setup(tmp_path, {"p1": "savings"}, proofs={"p0": ("PROVEN", "FALSIFIED")})
+def test_walk_halves_the_error_after_a_falsified_proof(tmp_path):
+    walk, seen = _walk_setup(tmp_path, {}, proofs={"p0": ("PROVEN", "FALSIFIED")})
     a, out = walk()
-    assert seen == ["p0", "p1", "p2"] and a.candidate == "p2"
-    assert out["reasons"] == ["formal control=PROVEN, WCE=FALSIFIED", "savings failed"]
+    assert seen == ["p0", "p2"] and a.candidate == "p2"          # p1 (error 6) is above half of 8
+    assert out["reasons"] == ["formal control=PROVEN, WCE=FALSIFIED"]
+
+
+def test_walk_never_rechecks_the_error_of_a_falsified_point(tmp_path):
+    walk, seen = _walk_setup(tmp_path, {}, proofs={f"p{i}": ("PROVEN", "FALSIFIED") for i in range(4)})
+    a, out = walk()
+    assert seen == ["p0", "p2", "p3", "p4"] and a.candidate == "p4"    # errors 8, 4, 2, 1: each at most half of the last
+
+
+def test_walk_moves_to_the_next_point_after_no_savings(tmp_path):
+    walk, seen = _walk_setup(tmp_path, {"p0": "savings"})
+    a, out = walk()
+    assert seen == ["p0", "p1"] and a.candidate == "p1" and out["reasons"] == ["savings failed"]
 
 
 def test_walk_stops_after_the_allowed_tries(tmp_path):
