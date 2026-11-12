@@ -352,7 +352,10 @@ class Exploration:
             self.history.append(min(feas) if feas else float("inf"))
 
     def _mealpy(self) -> None:
-        from mealpy import CategoricalVar, IntegerVar, Problem
+        try:
+            from mealpy import CategoricalVar, IntegerVar, Problem
+        except ImportError as exc:
+            raise ImportError(f"algorithm {self.algorithm!r} needs mealpy: pip install mealpy (it caps numpy at 1.26)") from exc
 
         tech, ev = self.tech, self
         ub = [g["max_k"] for g in tech.genes]
