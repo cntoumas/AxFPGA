@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import statistics
 import sys
 import time
@@ -48,6 +49,7 @@ def run_one(job: Dict[str, Any]) -> Dict[str, Any]:
     logging.basicConfig(level=logging.WARNING)
     t0 = time.time()
     base = {"design": job["design"], "algorithm": job["algo"], "seed": job["seed"]}
+    os.environ["AXFPGA_CACHE"] = str(Path(job["work"]) / ".cache")   # per-run cache, removed with the run
     try:
         from axfpga.estimator import FpgaEstimator
         from axfpga.explore.evaluate import ConeEvaluator
