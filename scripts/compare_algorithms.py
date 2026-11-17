@@ -53,6 +53,7 @@ def run_one(job: Dict[str, Any]) -> Dict[str, Any]:
     try:
         from axfpga.estimator import FpgaEstimator
         from axfpga.explore.evaluate import ConeEvaluator
+        from axfpga.explore.probe import DesignProbe
         from axfpga.explore.search import Exploration
         from axfpga.explore.stage import list_cone_sites
         from axfpga.explore.techniques import JointTechnique
@@ -60,7 +61,9 @@ def run_one(job: Dict[str, Any]) -> Dict[str, Any]:
         work = Path(job["work"])
         est = FpgaEstimator(family="xc7", device="xc7z010")
         meta = Path(job["meta"]) if job["meta"] and Path(job["meta"]).exists() else None
-        ev = ConeEvaluator(Path(job["cone"]), meta, work / "eval", est, job["limits"])
+        # the probe saved by the suite run: error on the relaxed wire of the design (absent: on the Cone output)
+        probe = DesignProbe.load(Path(job["cone"]).parent, work / "probe")
+        ev = ConeEvaluator(Path(job["cone"]), meta, work / "eval", est, job["limits"], probe=probe)
         sites = list_cone_sites(ev.exact_v, ev.top, ev.rel, work / "sites")
         tech = JointTechnique(sites, ev.exact_v, ev.top, ev.rel)
         primary = "med" if "wce" not in job["limits"] else "wce"
@@ -71,7 +74,8 @@ def run_one(job: Dict[str, Any]) -> Dict[str, Any]:
                    hypervolume=s["hypervolume"], evals_to_95pct=s["evals_to_95pct"], evaluations=s["evaluations"],
                    dims=s["dims"], strategy=s.get("strategy"), space_size=s.get("space_size"),
                    time_s=round(time.time() - t0, 1), convergence=s["convergence"],
-                   best_genome=s["best"]["describe"] if s["best"] else None)
+                   best_genome=s["best"]["describe"] if s["best"] else None,
+                   error_measure=probe.describe if probe is not None else "Cone output, random vectors")
     except Exception as exc:                        # recorded, not fatal: the other runs go on
         import traceback
         row = dict(base, error=f"{type(exc).__name__}: {exc}"[:500], trace=traceback.format_exc()[-1500:],

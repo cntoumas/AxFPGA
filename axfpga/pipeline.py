@@ -25,6 +25,7 @@ from axfpga.config import RunConfig, yosys_cmd
 from axfpga.estimator import FpgaEstimator
 from axfpga.explore.design import DesignEvaluator
 from axfpga.explore.evaluate import LOWER_METRICS, ConeEvaluator, error_metrics, remap
+from axfpga.explore.probe import SHELL_FILE, DesignProbe, write_probe_shell
 from axfpga.explore.stage import GOAL_ORDER, explore, explore_cone, goal_key
 from axfpga.explore.techniques import PpgDesignTechnique, RegTechnique
 from axfpga.parallel import yosys_serialized
@@ -615,6 +616,20 @@ def _report(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig, accepted: Opt
     }
 
 
+def _design_probe(d: Prepared, work: Path) -> DesignProbe:
+    """Probe of the design: the exact Cone reintegrated, the design flattened around it, the stimulus of the run."""
+    if not d.shell_v.exists():
+        raise RuntimeError("no top shell")
+    work.mkdir(parents=True, exist_ok=True)
+    top_v = work / "exact_reintegrated.v"
+    _reintegrate(d.bench, work, d.shell_v, d.cone_v, d.cone_v, top_v)
+    module = d.meta.get("submodule_module") or f"{d.top}_{d.top}_axc_cone_0"
+    shell = write_probe_shell(top_v, d.top, module, d.work / SHELL_FILE)
+    probe = DesignProbe(shell, d.sim_kw, d.vectors, d.evaluator.fmt, d.bench["relax_wire"], d.skip, work / "sim")
+    probe.save(d.work)
+    return probe
+
+
 NO_CONE_PROOF = "N/A (design-level technique; errors measured on application stream)"
 DESIGN_BUDGET_FE = 300
 
@@ -661,11 +676,17 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
                             "techniques": [], "winner": None, "base_cost": cost(d.exact_res)}
     pools: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []      # (summary, points in walk order)
 
+    probe: Optional[DesignProbe] = None
     if d.has_cone:
         try:
-            cev = ConeEvaluator(d.cone_v, d.cone_meta, ex_dir / "main" / "cone", cone_estimator, limits)
+            try:
+                probe = _design_probe(d, ex_dir / "main" / "probe")
+            except Exception as exc:
+                logger.warning("design probe unavailable (%s): the search measures the error on the Cone output", exc)
+            cev = ConeEvaluator(d.cone_v, d.cone_meta, ex_dir / "main" / "cone", cone_estimator, limits, probe=probe)
             summary, rows = explore_cone(cev, d.cone_v, d.cone_meta, ex_dir / "main", cfg, float(bench["bound"]), primary)
             if summary is not None:
+                summary["error_measure"] = probe.describe if probe is not None else "Cone output, random vectors"
                 gi = GOAL_ORDER[cfg.goal][0]
                 better = [r for r in rows if r.get("objectives") is not None and r["cost"] <= cev.base_cost
                           and r["objectives"][gi] < cev.base_objectives[gi]]
@@ -715,6 +736,9 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
                 if cone_level:
                     cone_a, top_a = vdir / "approx_cone.v", vdir / "final_top.v"
                     src = Path(row["path"]) if variant == "raw" else remap(Path(row["path"]), cone_estimator, vdir / "remapped_cone.v")
+                    if a is not None and probe is not None and src != Path(row["path"]) and not probe.same(src, Path(row["path"])):
+                        logger.warning("%s: the remapped Cone does not behave as the raw one in simulation; variant skipped", label)
+                        continue
                     shutil.copy(src, cone_a)
                     _reintegrate(bench, vdir, d.shell_v, d.cone_v, cone_a, top_a)
                 a = acc.check(top_a, label, variant, vdir, f"x_{s['technique']}_{i}_{variant}", cone_a, info=extra)

@@ -68,7 +68,7 @@ class RunConfig:
     through_registers: bool = False           # also approximate arithmetic behind internal registers
     jobs: int = 1                             # parallel evaluations
     cone_variants: Tuple[str, ...] = ("raw", "remapped")
-    tries: int = 5                            # designs checked on the whole design before the exact one is kept
+    tries: int = 12                           # designs checked on the whole design before the exact one is kept
     formal_timeout_s: int = 120
 
     def __post_init__(self) -> None:
@@ -83,7 +83,8 @@ class RunConfig:
         for name, var, conv in (("goal", "AXFPGA_GOAL", str), ("algorithm", "AXFPGA_ALGORITHM", str),
                                 ("budget_fe", "AXFPGA_BUDGET_FE", int), ("budget_s", "AXFPGA_BUDGET_S", float),
                                 ("seed", "AXFPGA_SEED", int), ("jobs", "AXFPGA_JOBS", int),
-                                ("population", "AXFPGA_POPULATION", int), ("lut_budget_fe", "AXFPGA_LUT_BUDGET_FE", int)):
+                                ("population", "AXFPGA_POPULATION", int), ("lut_budget_fe", "AXFPGA_LUT_BUDGET_FE", int),
+                                ("tries", "AXFPGA_TRIES", int)):
             if env.get(var, "").strip():
                 kw[name] = conv(env[var].strip())
         techs = tuple(t.strip() for t in env.get("AXFPGA_TECHNIQUES", "").split(",") if t.strip())

@@ -139,7 +139,7 @@ class ConeEvaluator:
 
     def __init__(self, cone_v: Path, meta_json: Optional[Path], work_dir: Path, estimator: FpgaEstimator,
                  limits: Dict[str, float], samples: int = SAMPLES, seed: int = SEED,
-                 exhaustive_bits: int = EXHAUSTIVE_BITS, exact_v: Optional[Path] = None):
+                 exhaustive_bits: int = EXHAUSTIVE_BITS, exact_v: Optional[Path] = None, probe: Optional[Any] = None):
         self.work = Path(work_dir)
         self.work.mkdir(parents=True, exist_ok=True)
         self.iface = parse_cone_interface(cone_v, meta_json)
@@ -155,9 +155,11 @@ class ConeEvaluator:
         self.out_width = info["width"]
         self.fmt_kind = fmt["kind"] if fmt else ("s" if info.get("signed") else "u")
         self.fmt_width = fmt["width"] if fmt else info["width"]
-        # inout ports (a cone can drive a bus it also reads) are connected once, as outputs
+        # inout ports (a cone can drive a bus it also reads) are connected once, as outputs;
+        # the testbench drives them weakly, so the bits the cone only reads carry stimulus
         self.inputs = [(n, i["width"]) for n, i in self.iface["inputs"].items() if n not in self.iface["outputs"]]
-        self.in_bits = sum(w for _, w in self.inputs)
+        self.inouts = [(n, i["width"]) for n, i in self.iface["inputs"].items() if n in self.iface["outputs"]]
+        self.in_bits = sum(w for _, w in self.inputs + self.inouts)
         self.exhaustive = self.in_bits <= exhaustive_bits
         self.n_vectors = (1 << self.in_bits) if self.exhaustive else samples
         self.stim = self.work / "explore_stim.hex"
@@ -171,8 +173,12 @@ class ConeEvaluator:
         self.base = self._cost(self.exact_v, "exact")
         self.base_cost = self.base["cost"]
         self.base_objectives = self.objectives(self.base)
+        # with a probe the error is measured on the relaxed wire of the design, else on the Cone output
+        self.probe = probe
+        if probe is not None:
+            probe.reference(self.exact_v)
         self.exact_vals = self._simulate(self.exact_v, "exact")
-        if self.exact_vals is None:
+        if self.exact_vals is None and probe is None:
             raise RuntimeError("exact cone does not simulate")
 
     # ------------------------------------------------------------------ cost, power, depth
@@ -222,13 +228,13 @@ class ConeEvaluator:
         if self.exhaustive:
             for v in range(self.n_vectors):
                 parts, x = [], v
-                for _, w in self.inputs:
+                for _, w in self.inputs + self.inouts:
                     parts.append(f"{x & ((1 << w) - 1):x}")
                     x >>= w
                 lines.append(" ".join(parts))
         else:
             for _ in range(self.n_vectors):
-                lines.append(" ".join(f"{rnd.getrandbits(w):x}" for _, w in self.inputs))
+                lines.append(" ".join(f"{rnd.getrandbits(w):x}" for _, w in self.inputs + self.inouts))
         self.stim.write_text("\n".join(lines) + "\n")
 
     def _tb(self, mod: str, out_file: Path) -> str:
@@ -240,8 +246,13 @@ class ConeEvaluator:
         for j, (name, info) in enumerate(self.iface["outputs"].items()):
             decl.append(f"  wire [{info['width'] - 1}:0] o{j};")
             conns.append(f".{name} (o{j})")
-        rel_j = list(self.iface["outputs"]).index(self.rel)
-        fmt = " ".join(["%h"] * len(self.inputs))
+        out_names = list(self.iface["outputs"])
+        for k, (name, w) in enumerate(self.inouts):
+            decl.append(f"  reg [{w - 1}:0] b{k};")
+            decl.append(f"  assign (weak1, weak0) o{out_names.index(name)} = b{k};")
+            reads.append(f"b{k}")
+        rel_j = out_names.index(self.rel)
+        fmt = " ".join(["%h"] * len(reads))
         return f"""`timescale 1ns/1ps
 module tb_explore;
 {chr(10).join(decl)}
@@ -252,8 +263,8 @@ module tb_explore;
     fo = $fopen("{out_file}", "w");
     while (!$feof(fd)) begin
       r = $fscanf(fd, "{fmt}\\n", {", ".join(reads)});
-      if (r == {len(self.inputs)}) begin
-        #1 $fdisplay(fo, "%h", o{rel_j});
+      if (r == {len(reads)}) begin
+        #1 $fdisplay(fo, "%b", o{rel_j});
       end
     end
     $fclose(fd); $fclose(fo);
@@ -282,7 +293,8 @@ endmodule
             r = subprocess.run(["vvp", "-n", str(vvp)], capture_output=True, text=True, timeout=1800)
             if r.returncode != 0 or not out.exists():
                 return None
-            raw = [int(re.sub(r"[xXzZ]", "0", ln.strip()), 16) for ln in out.read_text().split() if ln.strip()]
+            # binary, so an undriven bit reads 0 without hiding the driven bits of its hex digit
+            raw = [int(re.sub(r"[xXzZ]", "0", ln.strip()), 2) for ln in out.read_text().split() if ln.strip()]
         finally:
             for f in (cv, tb, vvp, out):
                 f.unlink(missing_ok=True)
@@ -315,12 +327,15 @@ endmodule
         if hit is not None and (hit["cost"] is not None or not synth_infeasible):
             return dict(hit, cached=True)
         t0 = time.time()
-        vals = self._simulate(Path(cand_v), "cand")
-        if vals is None:
+        if self.probe is not None:
+            errs = self.probe.errors(Path(cand_v))
+        else:
+            vals = self._simulate(Path(cand_v), "cand")
+            errs = None if vals is None else error_metrics(self.exact_vals, vals, self.fmt_width)
+        if errs is None:
             rec = {"ok": False, "feasible": False, "errors": None, "violation": 1e6, "violations": ["does not simulate"],
                    "cost": None, "lcs": None, "luts": None, "dsps": None, "carry4": None}
         else:
-            errs = error_metrics(self.exact_vals, vals, self.fmt_width)
             msgs, viol = violations(errs, self.limits)
             rec = {"ok": True, "feasible": not msgs, "errors": errs, "violation": viol, "violations": msgs,
                    "cost": None, "lcs": None, "luts": None, "dsps": None, "carry4": None}

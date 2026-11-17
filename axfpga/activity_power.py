@@ -65,6 +65,7 @@ def run_vector_sim(
     vcd: bool = False,
     tag: str = "sim",
     timeout: int = 3600,
+    use_cache: bool = True,
 ) -> Dict[str, Any]:
     """Drive `top` with one input vector per cycle; return per-cycle output values (and VCD path)."""
     work_dir = Path(work_dir).resolve()
@@ -80,7 +81,7 @@ def run_vector_sim(
     ckey = cache.make_key("vsim", [str(s) for s in sources], top=top, inputs=inputs, outputs=outputs,
                           vectors=hashlib.sha256(vec_text.encode()).hexdigest(), clk=clk, rst=rst,
                           rst_active_low=rst_active_low, reset_cycles=reset_cycles, vcd=vcd)
-    hit = cache.load("vsim", ckey)
+    hit = cache.load("vsim", ckey) if use_cache else None
     if hit is not None and (not vcd or cache.restore(hit[1], "sim.vcd", vcd_file)):
         return {"outputs": [dict(r) for r in hit[0]["outputs"]], "vcd": vcd_file if vcd else None, "cycles": hit[0]["cycles"]}
 
@@ -147,7 +148,8 @@ def run_vector_sim(
         if len(parts) != len(outputs):
             continue
         rows.append({n: int(re.sub(r"[xXzZ]", "0", p), 16) for (n, _), p in zip(outputs, parts)})
-    cache.save("vsim", ckey, {"outputs": rows, "cycles": len(rows)}, {"sim.vcd": vcd_file} if vcd else None)
+    if use_cache:
+        cache.save("vsim", ckey, {"outputs": rows, "cycles": len(rows)}, {"sim.vcd": vcd_file} if vcd else None)
     return {"outputs": rows, "vcd": vcd_file if vcd else None, "cycles": len(rows)}
 
 
