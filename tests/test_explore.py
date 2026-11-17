@@ -197,7 +197,7 @@ def test_exhaustive_when_space_fits_budget(tmp_path):
     assert s["best"]["cost"] == 85
 
 
-@pytest.mark.parametrize("algo", ["NSGA2", "OriginalTS", "EliteSingleGA", "OriginalSA", "random", "greedy"])
+@pytest.mark.parametrize("algo", ["NSGA2", "PMOTS", "OriginalTS", "EliteSingleGA", "OriginalSA", "random", "greedy"])
 def test_search_finds_feasible_optimum_and_is_seeded(tmp_path, algo):
     t = _JsonTech(SITES)
     s1 = Exploration(t, _FakeEval(), tmp_path / "a", algorithm=algo, budget_fe=60, jobs=1, seed=3, sweep=False).run()
@@ -205,6 +205,50 @@ def test_search_finds_feasible_optimum_and_is_seeded(tmp_path, algo):
     assert s1["best"] is not None and s1["best"]["cost"] < 100
     assert s1["best"]["cost"] == s2["best"]["cost"]
     assert s1["front"] and all(r["feasible"] for r in s1["front"])
+
+
+class _TradeoffEval(_FakeEval):
+    """LC falls with the depth of sites 0-1, power with the depth of sites 2-3 (and rises with sites 0-1)."""
+    base = {"power_mw": 50.0, "lcs": 100.0, "ffs": 0, "dsps": 0, "cost": 100.0}
+
+    def evaluate(self, path):
+        g = json.loads(Path(path).read_text())
+        ka = sum(v["k"] for s, v in g.items() if s.endswith((":0", ":1")))
+        kb = sum(v["k"] for s, v in g.items() if s.endswith((":2", ":3")))
+        feas = ka + kb <= 6
+        lcs = 100 - 4 * ka
+        return {"ok": True, "feasible": feas, "errors": {"wce": float(ka + kb)}, "violation": 0 if feas else ka + kb - 6,
+                "violations": [] if feas else ["wce"], "cost": lcs if feas else None, "lcs": lcs, "luts": lcs,
+                "ffs": 0, "dsps": 0, "carry4": 0, "power_mw": 50.0 - 3 * kb + 2 * ka}
+
+
+SITES4 = [{"id": f"add@x:{i}", "kind": "add", "ops": ["trunc"], "max_k": 4, "weight": 10 - i, "y_width": 8} for i in range(4)]
+
+
+def test_pmots_archive_is_a_capped_deterministic_front(tmp_path, monkeypatch):
+    import axfpga.explore.search as search
+    monkeypatch.setattr(search, "PMOTS_ARCHIVE", 4)
+    runs = []
+    for d in ("a", "b"):
+        ex = Exploration(_JsonTech(SITES4), _TradeoffEval(), tmp_path / d, algorithm="PMOTS", budget_fe=120, jobs=4,
+                         seed=5, sweep=False)
+        s = ex.run()
+        arch = ex.mo_archive
+        assert 1 < len(arch) <= 4
+        objs = [tuple(r["mo_objectives"]) for r in arch]
+        assert not any(all(x <= y for x, y in zip(a, b)) and a != b for a in objs for b in objs)
+        assert s["mo_hypervolume"] > 0 and s["mo_reference"] == [50.0, 100.0, 0.0, 0.0]
+        runs.append(sorted(objs))
+    assert runs[0] == runs[1]
+
+
+def test_pmots_finds_both_ends_of_the_tradeoff(tmp_path):
+    ex = Exploration(_JsonTech(SITES4), _TradeoffEval(), tmp_path, algorithm="PMOTS", budget_fe=300, jobs=1, seed=2,
+                     sweep=False)
+    ex.run()
+    objs = [r["mo_objectives"] for r in ex.mo_archive]
+    assert min(o[1] for o in objs) <= 100 - 4 * 6        # all depth on the LC sites
+    assert min(o[0] for o in objs) <= 50 - 3 * 6         # all depth on the power sites
 
 
 def test_catalog_enumerates_every_candidate(tmp_path):

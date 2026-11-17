@@ -1,4 +1,5 @@
-"""Search runner: NSGA-II over (cost, power, depth) under the error limits, with single-objective baselines."""
+"""Search runner: NSGA-II over (cost, power, depth) and PMOTS over (power, LC, FF, DSP) under the error limits,
+with single-objective baselines."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ from axfpga.explore.techniques import COMP_SET, Technique, genome_key
 logger = logging.getLogger("axfpga.explore")
 
 DEFAULT_ALGORITHM = "NSGA2"
-ALGORITHMS = ("NSGA2", "random", "OriginalTS", "greedy", "EliteSingleGA", "OriginalSA", "JADE", "OriginalACOR")
+ALGORITHMS = ("NSGA2", "PMOTS", "random", "OriginalTS", "greedy", "EliteSingleGA", "OriginalSA", "JADE", "OriginalACOR")
 BUDGET_FE = 1000
 BUDGET_S = 1800
 POPULATION = 40                      # NSGA-II population
@@ -28,6 +29,12 @@ POP_SIZE = 12                        # population / neighbourhood of the mealpy 
 STALE_GENERATIONS = 5                # NSGA-II stops after this many generations without a new point
 SWEEP_LIMIT = 96
 WATCHDOG_GRACE_S = 120
+PMOTS_WALKERS = 4                    # cooperating tabu walkers sharing one Pareto archive
+PMOTS_NEIGHBOURS = 8                 # neighbours sampled per walker and iteration
+PMOTS_TENURE = 7                     # iterations a moved site stays tabu
+PMOTS_ARCHIVE = 100                  # archive cap, pruned by crowding distance
+PMOTS_STALL = 5                      # iterations without an archive entry before a walker restarts
+MO_OBJECTIVES = ("power_mw", "lcs", "ffs", "dsps")
 
 
 class _Abort(Exception):
@@ -108,8 +115,8 @@ def hypervolume(front: Sequence[Tuple[Any, ...]], *ref: float) -> float:
     return _slices(pts)
 
 
-SLIM_KEYS = ("n", "technique", "genome", "describe", "path", "cost", "power_mw", "depth", "objectives", "lcs", "luts",
-             "dsps", "carry4", "errors", "feasible")
+SLIM_KEYS = ("n", "technique", "genome", "describe", "path", "cost", "power_mw", "depth", "objectives", "mo_objectives",
+             "lcs", "luts", "ffs", "dsps", "carry4", "errors", "feasible")
 
 
 def front_of(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -118,10 +125,10 @@ def front_of(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [p[-1] for p in pareto(pts)]
 
 
-def front_hypervolume(front: Sequence[Dict[str, Any]], reference: Sequence[float]) -> float:
+def front_hypervolume(front: Sequence[Dict[str, Any]], reference: Sequence[float], key: str = "objectives") -> float:
     """Hypervolume of a front against the exact design; objectives the reference lacks (zero) are left out."""
     dims = [i for i, r in enumerate(reference) if r > 0]
-    pts = [tuple(r["objectives"][i] for i in dims) + (None,) for r in front]
+    pts = [tuple(r[key][i] for i in dims) + (None,) for r in front]
     return hypervolume(pts, *[reference[i] for i in dims])
 
 
@@ -165,14 +172,16 @@ class Exploration:
             rec = self.ev.evaluate(paths[name])
         except Exception as exc:
             rec = {"ok": False, "feasible": False, "errors": None, "violation": 1e6, "violations": [str(exc)[:200]],
-                   "cost": None, "lcs": None, "luts": None, "dsps": None, "carry4": None, "key": None}
+                   "cost": None, "lcs": None, "luts": None, "ffs": None, "dsps": None, "carry4": None, "key": None}
             paths = {}
         feasible = bool(rec.get("feasible")) and rec.get("cost") is not None
         row = {"n": n, "phase": phase, "technique": self.tech.name, "genome": genome,
                "describe": self.tech.describe(genome), "path": str(paths.get(name, "")),
                "feasible": bool(rec.get("feasible")), "cost": rec.get("cost"), "power_mw": rec.get("power_mw"),
                "depth": rec.get("depth"), "objectives": list(self._objectives(rec)) if feasible else None,
-               "lcs": rec.get("lcs"), "luts": rec.get("luts"), "dsps": rec.get("dsps"), "carry4": rec.get("carry4"),
+               "mo_objectives": list(self._mo_objectives(rec)) if feasible else None,
+               "lcs": rec.get("lcs"), "luts": rec.get("luts"), "ffs": rec.get("ffs"), "dsps": rec.get("dsps"),
+               "carry4": rec.get("carry4"),
                "errors": rec.get("errors"), "violation": rec.get("violation"), "violations": rec.get("violations"),
                "fitness": self.ev.fitness(rec), "eval_s": rec.get("eval_s"), "t": round(time.time() - self.t0, 2)}
         with self._lock:
@@ -190,6 +199,24 @@ class Exploration:
     def _reference(self) -> Tuple[float, ...]:
         """Objectives of the exact design: the reference point of the hypervolume."""
         return tuple(getattr(self.ev, "base_objectives", None) or (float(self.ev.base_cost), 0.0, 0.0))
+
+    def _mo_objectives(self, rec: Dict[str, Any]) -> Tuple[float, ...]:
+        """(power, LC, FF, DSP) of a synthesized point; a missing power estimate counts as the exact design's."""
+        base = getattr(self.ev, "base", None) or {}
+        power = rec.get("power_mw")
+        if power is None:
+            power = base.get("power_mw") or 0.0
+        lcs = rec.get("lcs")
+        if lcs is None:
+            lcs = rec.get("estimated_lcs", rec.get("cost") or 0.0)
+        return float(power), float(lcs), float(rec.get("ffs") or 0), float(rec.get("dsps") or 0)
+
+    def _mo_reference(self) -> Tuple[float, ...]:
+        """(power, LC, FF, DSP) of the exact design."""
+        base = getattr(self.ev, "base", None)
+        if not isinstance(base, dict):
+            return (0.0, float(self.ev.base_cost), 0.0, 0.0)
+        return self._mo_objectives(base)
 
     def _sparse(self, rnd: random.Random) -> Dict[str, Any]:
         """A random genome near the exact design: each site active with probability ~2/dims, mostly light depths."""
@@ -351,6 +378,176 @@ class Exploration:
             feas = [r["fitness"] for r in self.archive if r["objectives"] is not None]
             self.history.append(min(feas) if feas else float("inf"))
 
+    def _pmots(self) -> None:
+        """Parallel multi-objective tabu search over (power, LC, FF, DSP).
+
+        PMOTS_WALKERS walkers share one Pareto archive; each keeps its own tabu list on the sites it moved. Every
+        iteration each walker samples one-site neighbours (depth +/-1, site on/off, operator, correction) and all
+        unseen neighbours are evaluated as one parallel batch. A walker moves to its best admissible feasible
+        neighbour, even a worse one; a tabu move is admissible when it entered the archive (aspiration). A walker
+        without an archive entry for PMOTS_STALL iterations restarts from the least crowded archive point.
+        """
+        tech, genes = self.tech, self.tech.genes
+        if not genes:
+            return
+        rnd = random.Random(self.seed)
+        ref = self._mo_reference()
+        span = [r if r > 0 else 1.0 for r in ref]
+        active = [m for m, r in enumerate(ref) if r > 0] or [1]
+        archive: List[Dict[str, Any]] = []
+        self.mo_archive = archive
+
+        def dom(a: Sequence[float], b: Sequence[float]) -> bool:
+            return all(x <= y for x, y in zip(a, b)) and any(x < y for x, y in zip(a, b))
+
+        def crowding(rows: List[Dict[str, Any]]) -> List[float]:
+            n = len(rows)
+            if n <= 2:
+                return [math.inf] * n
+            d = [0.0] * n
+            for m in active:
+                order = sorted(range(n), key=lambda i: (rows[i]["mo_objectives"][m], genome_key(rows[i]["genome"])))
+                lo, hi = rows[order[0]]["mo_objectives"][m], rows[order[-1]]["mo_objectives"][m]
+                d[order[0]] = d[order[-1]] = math.inf
+                if hi == lo:
+                    continue
+                for j in range(1, n - 1):
+                    d[order[j]] += (rows[order[j + 1]]["mo_objectives"][m] - rows[order[j - 1]]["mo_objectives"][m]) / (hi - lo)
+            return d
+
+        def add(row: Dict[str, Any]) -> bool:
+            o = row.get("mo_objectives")
+            if o is None or any(all(x <= y for x, y in zip(q["mo_objectives"], o)) for q in archive):
+                return False
+            archive[:] = [q for q in archive if not dom(o, q["mo_objectives"])]
+            archive.append(row)
+            while len(archive) > PMOTS_ARCHIVE:
+                cd = crowding(archive)
+                archive.pop(min(range(len(archive)), key=lambda i: (cd[i], genome_key(archive[i]["genome"]))))
+            return any(q is row for q in archive)
+
+        def known(g: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+            with self._lock:
+                return self._memo.get(genome_key(g))
+
+        def neighbours(cur: Dict[str, Any]) -> List[Tuple[str, Dict[str, Any]]]:
+            out: List[Tuple[str, Dict[str, Any]]] = []
+            seen = {genome_key(cur)}
+            for _ in range(20 * PMOTS_NEIGHBOURS):
+                if len(out) >= PMOTS_NEIGHBOURS:
+                    break
+                gene = rnd.choice(genes)
+                sid, ops = gene["site"], tech.ops_of(gene)
+                v = cur.get(sid)
+                g = {s: dict(x) for s, x in cur.items()}
+                if not v:
+                    op, _ = rnd.choice(ops)
+                    g[sid] = {"op": op, "k": 1, "comp": rnd.choice(COMP_SET) if tech.takes_comp(gene, op) else "zero"}
+                else:
+                    mk = dict(ops).get(v.get("op"), gene["max_k"])
+                    moves = ["down"] + (["up"] if v["k"] < mk else []) + (["op"] if len(ops) > 1 else []) \
+                        + (["comp"] if tech.takes_comp(gene, v.get("op")) else [])
+                    m = rnd.choice(moves)
+                    if m == "up":
+                        g[sid]["k"] = v["k"] + 1
+                    elif m == "down":
+                        if v["k"] <= 1:
+                            del g[sid]
+                        else:
+                            g[sid]["k"] = v["k"] - 1
+                    elif m == "op":
+                        op2, mk2 = rnd.choice([o for o in ops if o[0] != v.get("op")])
+                        g[sid] = {"op": op2, "k": min(v["k"], mk2),
+                                  "comp": v.get("comp", "zero") if tech.takes_comp(gene, op2) else "zero"}
+                    else:
+                        g[sid]["comp"] = COMP_SET[1 - COMP_SET.index(v.get("comp", "zero"))]
+                key = genome_key(g)
+                if key not in seen:
+                    seen.add(key)
+                    out.append((sid, g))
+            return out
+
+        def weights(i: int) -> List[float]:
+            # walker 0 weighs the objectives evenly, the others lean on one objective each: ties spread over the front
+            w = [0.0] * len(ref)
+            for m in active:
+                w[m] = 1.0 / len(active)
+            if i > 0 and len(active) > 1:
+                lean = active[(i - 1) % len(active)]
+                w = [0.5 * x for x in w]
+                w[lean] += 0.5
+            return w
+
+        def best_feasible() -> float:
+            feas = [r["fitness"] for r in self.archive if r["objectives"] is not None]
+            return min(feas) if feas else float("inf")
+
+        starts, keys = [], set()
+        for g in [{}] + list(self.warm[:PMOTS_WALKERS]) + [self._sparse(rnd) for _ in range(8 * PMOTS_WALKERS)]:
+            k = genome_key(g)
+            if k not in keys and len(starts) < 2 * PMOTS_WALKERS:
+                keys.add(k)
+                starts.append(g)
+        rows = self._parallel(starts, "search")
+        for r in rows:
+            add(r)
+        cd = crowding(archive)
+        pool = [archive[i] for i in sorted(range(len(archive)), key=lambda i: (-cd[i], genome_key(archive[i]["genome"])))]
+        walkers = [{"cur": pool[i % len(pool)] if pool else rows[0], "tabu": {}, "stall": 0, "w": weights(i)}
+                   for i in range(PMOTS_WALKERS)]
+        self.history.append(best_feasible())
+
+        it = stale = 0
+        while not self._out_of_budget() and stale < EARLY_STOP:
+            it += 1
+            plans = [neighbours(wk["cur"]["genome"]) for wk in walkers]
+            todo, tkeys = [], set()
+            for j in range(PMOTS_NEIGHBOURS):          # round robin: a trimmed batch still serves every walker
+                for nb in plans:
+                    if j < len(nb):
+                        g = nb[j][1]
+                        k = genome_key(g)
+                        if k not in tkeys and known(g) is None:
+                            tkeys.add(k)
+                            todo.append(g)
+            room = self.budget_fe - self.calls
+            elapsed = time.time() - self.t0
+            if self._n and elapsed > 0:
+                room = min(room, int((self.budget_s - elapsed) / (elapsed / self._n)) + self.jobs)
+            added = set()
+            for r in self._parallel(todo[:max(1, room)], "search") if todo else []:
+                if add(r):
+                    added.add(genome_key(r["genome"]))
+            added = {k for k in added if any(genome_key(q["genome"]) == k for q in archive)}
+            occupied = set()
+            for wk, nb in zip(walkers, plans):
+                cands = [(sid, known(g)) for sid, g in nb]
+                feas = [(sid, r) for sid, r in cands if r is not None and r.get("mo_objectives") is not None]
+                adm = [(sid, r) for sid, r in feas
+                       if wk["tabu"].get(sid, 0) <= it or genome_key(r["genome"]) in added] or feas
+
+                def rank(c: Tuple[str, Dict[str, Any]]) -> Tuple[Any, ...]:
+                    o = c[1]["mo_objectives"]
+                    k = genome_key(c[1]["genome"])
+                    return (0 if k in added else 1, sum(1 for q in archive if dom(q["mo_objectives"], o)),
+                            sum(w * x / s for w, x, s in zip(wk["w"], o, span)), k)
+
+                if adm:
+                    sid, row = min(adm, key=rank)
+                    wk["cur"] = row
+                    wk["tabu"][sid] = it + PMOTS_TENURE
+                wk["stall"] = 0 if any(genome_key(g) in added for _, g in nb) else wk["stall"] + 1
+                if wk["stall"] >= PMOTS_STALL:
+                    cd = crowding(archive)
+                    order = sorted(range(len(archive)), key=lambda i: (-cd[i], genome_key(archive[i]["genome"])))
+                    free = [archive[i] for i in order if genome_key(archive[i]["genome"]) not in occupied]
+                    if free:
+                        wk["cur"] = free[0]
+                    wk["tabu"], wk["stall"] = {}, 0
+                occupied.add(genome_key(wk["cur"]["genome"]))
+            stale = 0 if added else stale + 1
+            self.history.append(best_feasible())
+
     def _mealpy(self) -> None:
         try:
             from mealpy import CategoricalVar, IntegerVar, Problem
@@ -460,6 +657,8 @@ class Exploration:
                     self.warm = [r["genome"] for r in feas[:max(POP_SIZE, self.population) // 2]]
                 if self.algorithm == "NSGA2":
                     self._nsga2()
+                elif self.algorithm == "PMOTS":
+                    self._pmots()
                 else:
                     self._mealpy()
         elapsed = time.time() - self.t0
@@ -532,6 +731,10 @@ class Exploration:
         hv_err = hypervolume([(r["cost"], r["errors"].get(self.primary, 0.0), None) for r in efront], self.ev.base_cost,
                              limit or max([r["errors"].get(self.primary, 0.0) for r in efront] + [1.0]))
         hv = front_hypervolume(front, self._reference())
+        mo_ref = self._mo_reference()
+        mo_pts = [(*r["mo_objectives"], r) for r in self.archive if r.get("mo_objectives") is not None]
+        mo_front = [p[-1] for p in pareto(mo_pts)]
+        mo_hv = front_hypervolume(mo_front, mo_ref, key="mo_objectives")
         conv = []
         b = math.inf
         for r in sorted(self.archive, key=lambda r: r["n"]):
@@ -560,6 +763,8 @@ class Exploration:
             "base_cost": self.ev.base_cost, "best": slim(best),
             "feasible_points": len(feas), "front": [slim(r) for r in front], "hypervolume": round(hv, 5),
             "objectives": ["cost", "power_mw", "depth"], "reference": list(self._reference()),
+            "mo_objectives": list(MO_OBJECTIVES), "mo_reference": list(mo_ref), "mo_front_size": len(mo_front),
+            "mo_hypervolume": round(mo_hv, 5),
             "error_front": [slim(r) for r in efront], "hypervolume_error": round(hv_err, 5),
             "evals_to_95pct": evals_to_95, "convergence": conv, "archive": str(arch_path),
             "explanation": self.explanation() if self.tech.genes else None,

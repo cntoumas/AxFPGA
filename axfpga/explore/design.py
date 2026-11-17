@@ -81,7 +81,7 @@ class DesignEvaluator:
                 try:
                     c = self.estimator.evaluate_netlist(Path(cand_v), top_module=self.top)
                     rec.update(lcs=c["estimated_lcs"], luts=c["total_luts"], dsps=c["dsps"], carry4=c["carry4"],
-                               cost=cost(c), depth=int(c.get("logic_levels") or 0), power_mw=None)
+                               ffs=c.get("ffs", 0), cost=cost(c), depth=int(c.get("logic_levels") or 0), power_mw=None)
                 except Exception as exc:
                     rec.update(ok=False, feasible=False, violations=[f"synthesis failed: {exc}"[:200]], violation=1e6)
         rec["key"] = key

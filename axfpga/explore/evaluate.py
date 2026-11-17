@@ -196,7 +196,7 @@ class ConeEvaluator:
             c = self.estimator.evaluate_netlist(Path(cand_v), top_module=self.top, out_mapped_vlog=map_v,
                                                 out_mapped_json=map_j)
             rec = {"lcs": c["estimated_lcs"], "luts": c["total_luts"], "dsps": c["dsps"], "carry4": c["carry4"],
-                   "cost": cost(c), "depth": int(c.get("logic_levels") or 0),
+                   "ffs": c.get("ffs", 0), "cost": cost(c), "depth": int(c.get("logic_levels") or 0),
                    "power_mw": None}
             try:
                 outs = [(self._port(n), i["width"]) for n, i in self.iface["outputs"].items()]

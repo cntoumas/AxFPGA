@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 DESIGNS = ("image_pipeline", "kinematics_fwd_bhv", "fir_filter", "multiplier_16b")
-ALGOS = ("NSGA2", "random", "OriginalTS")      # the default and its two baselines
+ALGOS = ("NSGA2", "random", "OriginalTS")      # the default and its two baselines; PMOTS via --algos
 # union of the two earlier comparisons (algorithms + ga_family)
 ALL_ALGOS = ("OriginalTS", "OriginalSA", "OriginalACOR", "JADE", "BaseGA", "SingleGA", "EliteSingleGA", "MultiGA",
              "EliteMultiGA", "OriginalES", "OriginalEP", "CMA_ES", "OriginalSHADE", "L_SHADE", "SADE", "OriginalCRO",
@@ -71,7 +71,7 @@ def run_one(job: Dict[str, Any]) -> Dict[str, Any]:
                         budget_s=job["budget_s"], seed=job["seed"], jobs=job["jobs"], primary=primary, sweep=False).run()
         best = s["best"]["cost"] if s["best"] else ev.base_cost
         row = dict(base, base_cost=ev.base_cost, best_cost=best, saving_pct=100.0 * (ev.base_cost - best) / ev.base_cost,
-                   hypervolume=s["hypervolume"], evals_to_95pct=s["evals_to_95pct"], evaluations=s["evaluations"],
+                   hypervolume=s["hypervolume"], mo_hypervolume=s.get("mo_hypervolume"), evals_to_95pct=s["evals_to_95pct"], evaluations=s["evaluations"],
                    dims=s["dims"], strategy=s.get("strategy"), space_size=s.get("space_size"),
                    time_s=round(time.time() - t0, 1), convergence=s["convergence"],
                    best_genome=s["best"]["describe"] if s["best"] else None,
@@ -86,7 +86,7 @@ def run_one(job: Dict[str, Any]) -> Dict[str, Any]:
     return row
 
 
-def summarize(rows: List[Dict[str, Any]], out: Path) -> Dict[str, Any]:
+def summarize(rows: List[Dict[str, Any]], out: Path, budget: Any = None) -> Dict[str, Any]:
     from scipy.stats import mannwhitneyu
 
     errors = [r for r in rows if r.get("error")]
@@ -105,9 +105,10 @@ def summarize(rows: List[Dict[str, Any]], out: Path) -> Dict[str, Any]:
             sv = [r["saving_pct"] for r in rr]
             hv = [r["hypervolume"] for r in rr]
             e95 = [r["evals_to_95pct"] for r in rr if r["evals_to_95pct"]]
+            mo = [r["mo_hypervolume"] for r in rr if r.get("mo_hypervolume") is not None]
             table[(d, a)] = {"saving_mean": statistics.mean(sv), "saving_std": statistics.pstdev(sv),
                              "hv_mean": statistics.mean(hv), "e95_mean": statistics.mean(e95) if e95 else None,
-                             "best": max(sv)}
+                             "best": max(sv), "mo_hv_mean": statistics.mean(mo) if mo else None}
             means[a] = (table[(d, a)]["saving_mean"], table[(d, a)]["hv_mean"])
         order = sorted(algos, key=lambda a: (-means[a][0], -means[a][1]))
         for i, a in enumerate(order):
@@ -161,15 +162,18 @@ def summarize(rows: List[Dict[str, Any]], out: Path) -> Dict[str, Any]:
     meta_algos = [a for a in algos if a not in ("random", "greedy")]
     winner = min(meta_algos, key=lambda a: (mean_rank[a], -statistics.mean(table[(d, a)]["hv_mean"] for d in designs)))
     md = ["# Search-algorithm comparison", "",
-          f"Space: the joint per-site genome (truncation, LOA, carry cut, partial-product pruning) on the extracted cone. Budget {rows[0]['evaluations'] if rows else 0}-ish "
+          f"Space: the joint per-site genome (truncation, LOA, carry cut, partial-product pruning) on the extracted cone. Budget {budget or 'see runs.json'} "
           "evaluations per run; seeds per algorithm as listed in runs.json. Saving = cone cost (LC + 20 x DSP48) saved by the best "
-          "feasible point. HV = hypervolume of the feasible (cost, power, depth) front against the exact cone, normalized.", "",
-          "| Design | Algorithm | Saving % mean | std | best | HV mean | evals to 95 % |", "|:--|:--|--:|--:|--:|--:|--:|"]
+          "feasible point. HV = hypervolume of the feasible (cost, power, depth) front against the exact cone, normalized. "
+          "MO HV = hypervolume of the (power, LC, FF, DSP) front, the PMOTS objectives; '-' where the run did not record it.", "",
+          "| Design | Algorithm | Saving % mean | std | best | HV mean | MO HV mean | evals to 95 % |",
+          "|:--|:--|--:|--:|--:|--:|--:|--:|"]
     for d in designs:
         for a in algos:
             t = table[(d, a)]
             e95 = "-" if t["e95_mean"] is None else f"{t['e95_mean']:.0f}"
-            md.append(f"| {d} | {a} | {t['saving_mean']:.1f} | {t['saving_std']:.1f} | {t['best']:.1f} | {t['hv_mean']:.4f} | {e95} |")
+            mo = "-" if t["mo_hv_mean"] is None else f"{t['mo_hv_mean']:.4f}"
+            md.append(f"| {d} | {a} | {t['saving_mean']:.1f} | {t['saving_std']:.1f} | {t['best']:.1f} | {t['hv_mean']:.4f} | {mo} | {e95} |")
     g = lambda v: "-" if v is None else f"{v:.3g}"
     md += ["", f"Informative designs (algorithms differ): {len(informative)} of {len(designs)}"
            + (f"; no difference on: {', '.join(flat)}" if flat else "") + ".",
@@ -240,6 +244,7 @@ def main() -> None:
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--parallel", type=int, default=4)
     ap.add_argument("--summarize-only", action="store_true")
+    ap.add_argument("--merge", nargs="+", default=None, help="summarize the runs of several output dirs together into --out")
     ap.add_argument("--from-log", default=None, help="rebuild runs.json from the per-run lines of a log (no convergence curves)")
     a = ap.parse_args()
     out = Path(a.out)
@@ -257,6 +262,13 @@ def main() -> None:
             rows.append({"design": d, "algorithm": algo, "seed": int(seed), "base_cost": base, "best_cost": best,
                          "saving_pct": 100.0 * (base - best) / base, "hypervolume": float(hv), "evals_to_95pct": None,
                          "evaluations": int(ev), "time_s": float(t), "convergence": [], "best_genome": None})
+        (out / "runs.json").write_text(json.dumps(rows, indent=1))
+    elif a.merge:
+        rows = []
+        for d in a.merge:
+            d = Path(d)
+            rows += (json.loads((d / "runs.json").read_text()) if (d / "runs.json").exists()
+                     else [json.loads(ln) for ln in (d / "runs_partial.jsonl").read_text().splitlines() if ln.strip()])
         (out / "runs.json").write_text(json.dumps(rows, indent=1))
     elif a.summarize_only:
         part = out / "runs_partial.jsonl"
@@ -296,7 +308,7 @@ def main() -> None:
                                           f"evals {r['evaluations']} {r['strategy']}")
                 print(f"{r['design']:20} {r['algorithm']:14} seed {r['seed']}: {tail} {r['time_s']:.0f}s", flush=True)
         (out / "runs.json").write_text(json.dumps(rows, indent=1))
-    s = summarize(rows, out)
+    s = summarize(rows, out, a.budget)
     print("winner:", s["winner"])
 
 
