@@ -666,6 +666,9 @@ class Exploration:
 
     # -------------------------------------------------------------- results
     def feasible(self) -> List[Dict[str, Any]]:
+        if getattr(self.ev, "goal", "area") == "lut_wce":       # LUTs within the real limits first
+            return sorted((r for r in self.archive if r["feasible"] and r["cost"] is not None),
+                          key=lambda r: (r["fitness"], (r["errors"] or {}).get(self.primary, 0), r["n"]))
         return sorted((r for r in self.archive if r["feasible"] and r["cost"] is not None),
                       key=lambda r: (r["cost"], r["errors"]["wce"] if r["errors"] else 0, r["n"]))
 

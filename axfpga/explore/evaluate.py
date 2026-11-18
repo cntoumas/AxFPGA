@@ -32,6 +32,36 @@ OBJECTIVES = ("cost", "power_mw", "depth")      # all minimized
 # candidates that instantiate Xilinx primitives need the Yosys simulation models to compile
 _XILINX_PRIM = re.compile(r"\b(LUT[1-6](?:_2)?|CARRY4|MUXF[78]|FDRE|FDSE|FDCE|FDPE|DSP48E1)\s*(#|\w+\s*\()")
 LOWER_METRICS = ("wce", "med", "mred", "er", "rmse")
+ERR_CAP = 4.0           # lut_wce: the search covers errors up to this multiple of each limit
+
+
+def lut_wce_objectives(rec: Dict[str, Any], primary: str) -> Tuple[float, float, float]:
+    """(LUTs, primary error, 0) of a synthesized point."""
+    return float(rec["luts"]), float((rec.get("errors") or {}).get(primary, 0.0)), 0.0
+
+
+class GoalMixin:
+    """Search mode of an evaluator: the default objectives, or (LUTs, error) with a widened error region."""
+
+    goal, primary = "area", "wce"
+
+    def configure(self, goal: str, primary: str) -> None:
+        self.goal, self.primary = goal, primary
+        if goal == "lut_wce":
+            self.search_limits = {k: v * ERR_CAP for k, v in self.limits.items()}
+            cap = self.search_limits.get(primary) or float((1 << max(1, self.err_width)) - 1)
+            self.base_objectives = (float(self.base["luts"]), cap, 0.0)
+        else:
+            self.search_limits = dict(self.limits)
+
+    def lut_fitness(self, rec: Dict[str, Any]) -> float:
+        """Scalar for single-objective searches under lut_wce: LUTs within the real limits."""
+        if rec.get("feasible") and rec.get("luts") is not None:
+            msgs, viol = violations(rec["errors"] or {}, self.limits)
+            if not msgs:
+                return float(rec["luts"])
+            return float(self.base["luts"]) * (2.0 + min(viol, 1e3))
+        return float(self.base["luts"]) * (2.0 + min(rec.get("violation", 1e6), 1e3) + ERR_CAP)
 
 
 def error_metrics(e: np.ndarray, a: np.ndarray, width: int) -> Dict[str, float]:
@@ -134,7 +164,7 @@ def remap(netlist: Path, estimator: FpgaEstimator, out_path: Path) -> Path:
     return Path(netlist)
 
 
-class ConeEvaluator:
+class ConeEvaluator(GoalMixin):
     """Error and cost of candidate cones against one exact cone."""
 
     def __init__(self, cone_v: Path, meta_json: Optional[Path], work_dir: Path, estimator: FpgaEstimator,
@@ -149,12 +179,14 @@ class ConeEvaluator:
         self.exact_v = Path(exact_v)
         self.estimator = estimator
         self.limits = {k: v for k, v in limits.items() if v is not None}
+        self.search_limits = dict(self.limits)
         self.rel = self.iface["relaxed_output"]
         info = self.iface["outputs"][self.rel]
         fmt = self.iface.get("relaxed_format")
         self.out_width = info["width"]
         self.fmt_kind = fmt["kind"] if fmt else ("s" if info.get("signed") else "u")
         self.fmt_width = fmt["width"] if fmt else info["width"]
+        self.err_width = self.fmt_width
         # inout ports (a cone can drive a bus it also reads) are connected once, as outputs;
         # the testbench drives them weakly, so the bits the cone only reads carry stimulus
         self.inputs = [(n, i["width"]) for n, i in self.iface["inputs"].items() if n not in self.iface["outputs"]]
@@ -215,6 +247,8 @@ class ConeEvaluator:
 
     def objectives(self, rec: Dict[str, Any]) -> Tuple[float, float, float]:
         """(cost, power, depth) of a synthesized point; a missing power estimate counts as the exact Cone's."""
+        if self.goal == "lut_wce":
+            return lut_wce_objectives(rec, self.primary)
         base = getattr(self, "base", rec)
         power = rec.get("power_mw")
         if power is None:
@@ -336,7 +370,7 @@ endmodule
             rec = {"ok": False, "feasible": False, "errors": None, "violation": 1e6, "violations": ["does not simulate"],
                    "cost": None, "lcs": None, "luts": None, "dsps": None, "carry4": None}
         else:
-            msgs, viol = violations(errs, self.limits)
+            msgs, viol = violations(errs, self.search_limits)
             rec = {"ok": True, "feasible": not msgs, "errors": errs, "violation": viol, "violations": msgs,
                    "cost": None, "lcs": None, "luts": None, "dsps": None, "carry4": None}
             if not msgs or synth_infeasible:
@@ -353,6 +387,8 @@ endmodule
 
     def fitness(self, rec: Dict[str, Any]) -> float:
         """Scalar for single-objective baselines: mean of the objectives relative to the exact Cone, in cost units."""
+        if self.goal == "lut_wce":
+            return self.lut_fitness(rec)
         if rec.get("feasible") and rec.get("cost") is not None:
             rel = [o / b if b > 0 else 1.0 for o, b in zip(self.objectives(rec), self.base_objectives)]
             return float(self.base_cost) * sum(rel) / len(rel)

@@ -1,0 +1,69 @@
+"""lut_wce goal: (LUTs, error) objectives, widened search region, LUT-only acceptance, front spread."""
+
+from axfpga.acceptance import improves
+from axfpga.config import RunConfig
+from axfpga.explore.evaluate import ERR_CAP, GoalMixin
+from axfpga.pipeline import _spread, _within
+
+
+class FakeEv(GoalMixin):
+    def __init__(self):
+        self.limits = {"wce": 10.0, "med": 2.0}
+        self.search_limits = dict(self.limits)
+        self.base = {"luts": 100, "cost": 120}
+        self.err_width = 8
+
+
+def rec(luts, wce, med=0.0, feasible=True):
+    return {"feasible": feasible, "luts": luts, "cost": luts, "errors": {"wce": wce, "med": med}, "violation": 0.0}
+
+
+def test_configure_widens_search_region_and_sets_reference():
+    ev = FakeEv()
+    ev.configure("lut_wce", "wce")
+    assert ev.search_limits == {"wce": 10.0 * ERR_CAP, "med": 2.0 * ERR_CAP}
+    assert ev.limits == {"wce": 10.0, "med": 2.0}
+    assert ev.base_objectives == (100.0, 10.0 * ERR_CAP, 0.0)
+
+
+def test_default_goal_keeps_real_limits():
+    ev = FakeEv()
+    ev.configure("area", "wce")
+    assert ev.search_limits == ev.limits
+
+
+def test_lut_fitness_prefers_points_within_real_limits():
+    ev = FakeEv()
+    ev.configure("lut_wce", "wce")
+    inside, outside = ev.lut_fitness(rec(60, 9.0)), ev.lut_fitness(rec(20, 30.0))
+    assert inside == 60.0
+    assert outside > ev.base["luts"] * 2
+    assert ev.lut_fitness(rec(None, 0.0, feasible=False)) > outside
+
+
+def test_improves_lut_wce_is_lut_only():
+    exact = {"total_luts": 50, "dsps": 2, "estimated_lcs": 60}
+    assert improves({"total_luts": 40, "dsps": 2, "estimated_lcs": 70}, exact, "lut_wce")
+    assert not improves({"total_luts": 50, "dsps": 1, "estimated_lcs": 40}, exact, "lut_wce")
+    assert not improves({"total_luts": 40, "dsps": 3, "estimated_lcs": 40}, exact, "lut_wce")
+
+
+def test_within_uses_real_limits():
+    assert _within(rec(1, 10.0, 2.0), {"wce": 10.0, "med": 2.0})
+    assert not _within(rec(1, 10.5), {"wce": 10.0})
+
+
+def test_spread_keeps_ends_and_count():
+    front = [rec(100 - i, float(i)) for i in range(20)]
+    picks = _spread(front, 5, "wce")
+    assert len(picks) == 5
+    assert picks[0]["errors"]["wce"] == 0.0 and picks[-1]["errors"]["wce"] == 19.0
+    assert _spread(front[:3], 5, "wce") == sorted(front[:3], key=lambda r: r["errors"]["wce"])
+
+
+def test_config_env(monkeypatch):
+    monkeypatch.setenv("AXFPGA_GOAL", "lut_wce")
+    monkeypatch.setenv("AXFPGA_PROVE", "0")
+    monkeypatch.setenv("AXFPGA_FRONT_POINTS", "8")
+    cfg = RunConfig.from_env()
+    assert (cfg.goal, cfg.prove, cfg.front_points) == ("lut_wce", False, 8)

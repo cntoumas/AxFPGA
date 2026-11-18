@@ -31,6 +31,8 @@ def improves(res: Dict[str, Any], exact: Dict[str, Any], goal: str = "area") -> 
     """The first gate: area must be saved; power and timing goals must not cost area."""
     if goal == "area":
         return saves(res, exact)
+    if goal == "lut_wce":
+        return res["total_luts"] < exact["total_luts"] and res["dsps"] <= exact["dsps"]
     if res["dsps"] > exact["dsps"] or cost(res) > cost(exact):
         return False
     if goal == "timing":

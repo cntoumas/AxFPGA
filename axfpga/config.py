@@ -50,7 +50,7 @@ def vivado_bin() -> str:
     return os.environ.get("AXFPGA_VIVADO", "vivado")
 
 
-GOALS = ("area", "power", "timing")
+GOALS = ("area", "power", "timing", "lut_wce")      # lut_wce: Pareto search on (LUTs, primary error)
 
 
 @dataclass(frozen=True)
@@ -70,6 +70,8 @@ class RunConfig:
     cone_variants: Tuple[str, ...] = ("raw", "remapped")
     tries: int = 12                           # designs checked on the whole design before the exact one is kept
     formal_timeout_s: int = 120
+    prove: bool = True                        # formal proofs of accepted designs; off: simulation checks only
+    front_points: int = 0                     # Cone front points synthesized in the full design and reported
 
     def __post_init__(self) -> None:
         if self.goal not in GOALS:
@@ -84,12 +86,14 @@ class RunConfig:
                                 ("budget_fe", "AXFPGA_BUDGET_FE", int), ("budget_s", "AXFPGA_BUDGET_S", float),
                                 ("seed", "AXFPGA_SEED", int), ("jobs", "AXFPGA_JOBS", int),
                                 ("population", "AXFPGA_POPULATION", int), ("lut_budget_fe", "AXFPGA_LUT_BUDGET_FE", int),
-                                ("tries", "AXFPGA_TRIES", int)):
+                                ("tries", "AXFPGA_TRIES", int), ("front_points", "AXFPGA_FRONT_POINTS", int)):
             if env.get(var, "").strip():
                 kw[name] = conv(env[var].strip())
         techs = tuple(t.strip() for t in env.get("AXFPGA_TECHNIQUES", "").split(",") if t.strip())
         if techs:
             kw["techniques"] = techs
+        if env.get("AXFPGA_PROVE", "").strip():
+            kw["prove"] = env["AXFPGA_PROVE"].strip() not in ("0", "false", "no", "off")
         if env.get("AXFPGA_THROUGH_REGISTERS", "").strip():
             kw["through_registers"] = env["AXFPGA_THROUGH_REGISTERS"].strip() not in ("0", "false", "no", "off")
         kw.update({k: v for k, v in overrides.items() if v is not None})

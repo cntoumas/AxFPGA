@@ -23,12 +23,22 @@ CATALOG_FAMILIES = {
     "out_prune": "output-bit pruning of the relaxed bus",
 }
 GOAL_ORDER = {"area": (0, 1, 2), "power": (1, 0, 2), "timing": (2, 0, 1)}      # objective indices, most important first
+LUT_WCE_ORDER = {"lut_wce": (0, 1, 2)}                 # (LUTs, primary error, 0)
+
+
+def goal_order(goal: str) -> Dict[str, Tuple[int, ...]]:
+    """The corners of the front that exist for a goal's objectives."""
+    return LUT_WCE_ORDER if goal == "lut_wce" else GOAL_ORDER
+
+
+def objective_names(goal: str, primary: str = "wce") -> List[str]:
+    return ["luts", primary, "-"] if goal == "lut_wce" else ["cost", "power_mw", "depth"]
 
 
 def goal_key(row: Dict[str, Any], goal: str, primary: str = "wce") -> Tuple[Any, ...]:
     """Sort key of a feasible point for a goal: its objective, then the other two, then the error."""
     o = row["objectives"]
-    return tuple(o[i] for i in GOAL_ORDER[goal]) + ((row.get("errors") or {}).get(primary, 0.0), str(row.get("id", "")))
+    return tuple(o[i] for i in {**GOAL_ORDER, **LUT_WCE_ORDER}[goal]) + ((row.get("errors") or {}).get(primary, 0.0), str(row.get("id", "")))
 
 
 def list_cone_sites(cone_v: Path, module: str, out_wire: Optional[str], work: Path) -> List[Dict[str, Any]]:
@@ -159,7 +169,7 @@ def explore_cone(ev: Any, cone_v: Path, meta_json: Optional[Path], work: Path, c
     lut_info = {"points": 0, "evaluations": 0, "on_front": 0}
     if joint is not None and (only is None or "pyals_lut" in only):
         front = front_of(rows)
-        corners = [min(front, key=lambda r: goal_key(r, g, primary)) for g in GOAL_ORDER] if front else []
+        corners = [min(front, key=lambda r: goal_key(r, g, primary)) for g in goal_order(cfg.goal)] if front else []
         picks = list({r["id"]: r for r in corners + sorted(front, key=lambda r: goal_key(r, cfg.goal, primary))}.values())
         picks = [r for r in picks if r["genome"]][:cfg.lut_points]
         lut_rows = refine_luts(picks, ev, work / "lut", cfg, primary)
@@ -181,7 +191,7 @@ def explore_cone(ev: Any, cone_v: Path, meta_json: Optional[Path], work: Path, c
         summary = {"technique": "joint", "description": "whole-Cone candidates only (the Cone has no Site)", "level": "cone",
                    "strategy": "exhaustive", "algorithm": "exhaustive", "seed": cfg.seed, "stalled": False,
                    "space_size": len(rows), "dims": 0, "base_cost": ev.base_cost, "explanation": None}
-    best = min(feas, key=lambda r: goal_key(r, "area", primary), default=None)
+    best = min(feas, key=lambda r: goal_key(r, "lut_wce" if cfg.goal == "lut_wce" else "area", primary), default=None)
     arch = work / "archive.jsonl"
     with open(arch, "w") as f:
         for r in rows:
@@ -190,8 +200,8 @@ def explore_cone(ev: Any, cone_v: Path, meta_json: Optional[Path], work: Path, c
         technique="joint", level="cone", goal=cfg.goal, evaluations=len(rows), time_s=round(time.time() - t0, 1),
         best=slim(best), feasible_points=len(feas), front=[slim(r) for r in front],
         hypervolume=round(front_hypervolume(front, reference), 5), reference=reference,
-        objectives=["cost", "power_mw", "depth"],
-        corners={g: slim(min(front, key=lambda r: goal_key(r, g, primary))) for g in GOAL_ORDER} if front else {},
+        objectives=objective_names(cfg.goal, primary),
+        corners={g: slim(min(front, key=lambda r: goal_key(r, g, primary))) for g in goal_order(cfg.goal)} if front else {},
         ranked=[slim(r) for r in sorted(feas, key=lambda r: goal_key(r, cfg.goal, primary))[:8]],
         whole_cone_candidates=parts, lut_refinement=lut_info, archive=str(arch),
         failed_evaluations=sum(1 for r in rows if r.get("errors") is None),

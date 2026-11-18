@@ -7,18 +7,18 @@ import random
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from axfpga.activity_power import run_vector_sim
 from axfpga.estimator import FpgaEstimator
 from axfpga.acceptance import cost
-from axfpga.explore.evaluate import error_metrics, violations
+from axfpga.explore.evaluate import GoalMixin, error_metrics, lut_wce_objectives, violations
 from axfpga.quality.metrics import decoded
 
 DESIGN_VECTORS = 2048
 
 
-class DesignEvaluator:
+class DesignEvaluator(GoalMixin):
     def __init__(self, exact_top_v: Path, top: str, work_dir: Path, estimator: FpgaEstimator, limits: Dict[str, float],
                  sim_kw: Dict[str, Any], fmt: Any, wire: str, skip: int, normalize: Callable[[Path, Path], Path],
                  base: Dict[str, Any], n_vectors: int = DESIGN_VECTORS, seed: int = 20261106,
@@ -27,6 +27,8 @@ class DesignEvaluator:
         self.work.mkdir(parents=True, exist_ok=True)
         self.top, self.estimator, self.fmt, self.wire, self.skip = top, estimator, fmt, wire, skip
         self.limits = {k: v for k, v in limits.items() if v is not None}
+        self.search_limits = dict(self.limits)
+        self.err_width = int(getattr(fmt, "width", 0) or 0)
         self.normalize = normalize
         self.sim_kw = dict(sim_kw, work_dir=self.work / "sim")
         if vectors:
@@ -37,7 +39,7 @@ class DesignEvaluator:
             rnd = random.Random(seed)
             self.vectors = [{n: rnd.getrandbits(w) for n, w in sim_kw["inputs"]} for _ in range(n_vectors)]
             self.stimulus = "random vectors"
-        self.base = base
+        self.base = dict(base, luts=base.get("total_luts"))
         self.base_cost = cost(base)
         self.base_objectives = (float(self.base_cost), 0.0, float(base.get("logic_levels") or 0))
         self.exact_rows = self._sim(exact_top_v, "exact")
@@ -75,7 +77,7 @@ class DesignEvaluator:
             e = decoded(self.fmt, self.exact_rows, self.wire, self.skip, n)
             a = decoded(self.fmt, rows, self.wire, self.skip, n)
             errs = error_metrics(e, a, getattr(self.fmt, "width", 0) or 0)
-            msgs, viol = violations(errs, self.limits)
+            msgs, viol = violations(errs, self.search_limits)
             rec.update(ok=True, feasible=not msgs, errors=errs, violation=viol, violations=msgs)
             if not msgs or synth_infeasible:
                 try:
@@ -91,7 +93,14 @@ class DesignEvaluator:
             self.evals += 1
         return dict(rec, cached=False)
 
+    def objectives(self, rec: Dict[str, Any]) -> Tuple[float, float, float]:
+        if self.goal == "lut_wce":
+            return lut_wce_objectives(rec, self.primary)
+        return float(rec["cost"]), 0.0, 0.0
+
     def fitness(self, rec: Dict[str, Any]) -> float:
+        if self.goal == "lut_wce":
+            return self.lut_fitness(rec)
         if rec.get("feasible") and rec.get("cost") is not None:
             return float(rec["cost"])
         return float(self.base_cost) * (2.0 + min(rec.get("violation", 1e6), 1e3))

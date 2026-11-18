@@ -26,6 +26,7 @@ from axfpga.estimator import FpgaEstimator
 from axfpga.explore.design import DesignEvaluator
 from axfpga.explore.evaluate import LOWER_METRICS, ConeEvaluator, error_metrics, remap
 from axfpga.explore.probe import SHELL_FILE, DesignProbe, write_probe_shell
+from axfpga.explore.search import pareto
 from axfpga.explore.stage import GOAL_ORDER, explore, explore_cone, goal_key
 from axfpga.explore.techniques import PpgDesignTechnique, RegTechnique
 from axfpga.parallel import yosys_serialized
@@ -484,7 +485,7 @@ def _tools(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig) -> Tools:
         return _formal_checks(d.exact_top_v, top_v, d.exact_cone, cone_a, d.cone_meta, d.top, check_wce=wce_metric,
                               timeout=cfg.formal_timeout_s)
 
-    return Tools(synth=synth, control_ok=control_ok, measure=measure, heldout=heldout, prove=prove)
+    return Tools(synth=synth, control_ok=control_ok, measure=measure, heldout=heldout, prove=prove if cfg.prove else None)
 
 
 def run_design(spec: Union[DesignSpec, Dict[str, Any]], estimator: FpgaEstimator, config: Optional[RunConfig] = None, *,
@@ -637,6 +638,8 @@ DESIGN_BUDGET_FE = 300
 def _whole_design_key(a: Attempt, goal: str) -> Tuple[Any, ...]:
     """Order of accepted attempts of different pools, on whole-design numbers."""
     depth = a.res.get("logic_levels", 0)
+    if goal == "lut_wce":
+        return (a.res["total_luts"], a.measured.errs["wce"], a.candidate)
     return ((depth, a.cost) if goal == "timing" else (a.cost, depth)) + (a.measured.errs["wce"], a.candidate)
 
 
@@ -665,6 +668,72 @@ def _walk(rows: List[Dict[str, Any]], check, acc: Acceptance, tries: int, primar
     return None, out
 
 
+def _within(row: Dict[str, Any], limits: Dict[str, float]) -> bool:
+    """A searched point whose measured errors meet the real limits."""
+    errs = row.get("errors") or {}
+    return all(errs.get(m) is None or errs[m] <= thr for m, thr in limits.items() if thr is not None)
+
+
+def _archive(summary: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Every evaluated row of a search, from its archive file."""
+    try:
+        with open(summary["archive"]) as f:
+            return [json.loads(ln) for ln in f if ln.strip()]
+    except (OSError, KeyError, ValueError):
+        return list(summary.get("ranked") or [])
+
+
+def _spread(front: List[Dict[str, Any]], n: int, primary: str) -> List[Dict[str, Any]]:
+    """Up to n front points evenly spaced along the error axis, both ends included."""
+    pts = sorted(front, key=lambda r: ((r.get("errors") or {}).get(primary, 0.0), r["luts"]))
+    if len(pts) <= n:
+        return pts
+    idx = sorted({round(i * (len(pts) - 1) / (n - 1)) for i in range(n)}) if n > 1 else [0]
+    return [pts[i] for i in idx]
+
+
+def _design_front(d: Prepared, fronts: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]], cfg: RunConfig,
+                  acc: Acceptance, cone_estimator: FpgaEstimator, primary: str) -> List[Dict[str, Any]]:
+    """Front points of each search synthesized as full designs: LUTs and errors after Yosys, no gates or proofs."""
+    picks = []
+    for s, rows in fronts:
+        front = [p[-1] for p in pareto([(r["luts"], (r.get("errors") or {}).get(primary, 0.0), r) for r in rows])]
+        picks += [(s, r) for r in _spread(front, cfg.front_points, primary)]
+    out_bits = dict(d.ports["outputs"]).get(d.bench["relax_wire"])
+
+    def one(job: Tuple[int, Tuple[Dict[str, Any], Dict[str, Any]]]) -> Dict[str, Any]:
+        i, (s, row) = job
+        rec: Dict[str, Any] = {"technique": row.get("technique") or s["technique"], "describe": row["describe"][:200],
+                               "cone_luts": row["luts"], "cone_error": (row.get("errors") or {}).get(primary)}
+        vdir = d.work / "design_front" / f"p{i}"
+        vdir.mkdir(parents=True, exist_ok=True)
+        try:
+            top_v = Path(row["path"])
+            if s["level"] == "cone":
+                cone_a, top_v = vdir / "approx_cone.v", vdir / "final_top.v"
+                shutil.copy(row["path"], cone_a)
+                _reintegrate(d.bench, vdir, d.shell_v, d.cone_v, cone_a, top_v)
+            res = acc.tools.synth(top_v, vdir / "approx_mapped.v", vdir / "approx_mapped.json")
+            m = acc.tools.measure(top_v, f"front_{i}")
+            e = d.exact_res
+            rec.update(luts=res["total_luts"], ffs=res["ffs"], dsps=res["dsps"], carry4=res["carry4"],
+                       lcs=res["estimated_lcs"], saved_luts_pct=_pct_saved(e["total_luts"], res["total_luts"]),
+                       wce=m.errs["wce"], med=m.errs["med"], mred_pct=m.errs["mred"] * 100.0,
+                       wce_pct=round(100.0 * m.errs["wce"] / ((1 << out_bits) - 1), 6) if out_bits else None,
+                       app_value=m.app["value"], meets_limits=not m.violations, violations=m.violations[:3])
+        except Exception as exc:
+            rec["error"] = str(exc)[:200]
+        for f in vdir.glob("*.v"):
+            if f.name != "approx_cone.v":
+                f.unlink(missing_ok=True)
+        return rec
+
+    with ThreadPoolExecutor(max_workers=max(1, min(cfg.jobs, 4))) as pool:
+        recs = list(pool.map(one, enumerate(picks)))
+    logger.info("[Front] %d point(s) synthesized in the full design", len(recs))
+    return sorted(recs, key=lambda r: (r.get("wce") is None, r.get("wce") or 0.0, r.get("luts") or 0))
+
+
 def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: FpgaEstimator,
                    cone_estimator: FpgaEstimator, attempts: List[Attempt]):
     """Search the Cone (and design-level techniques), then walk each front on the whole design; best accepted wins."""
@@ -675,6 +744,7 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
     info: Dict[str, Any] = {"algorithm": cfg.algorithm, "goal": cfg.goal, "primary_metric": primary, "limits": limits,
                             "techniques": [], "winner": None, "base_cost": cost(d.exact_res)}
     pools: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []      # (summary, points in walk order)
+    fronts: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []     # lut_wce: (summary, points up to the error cap)
 
     probe: Optional[DesignProbe] = None
     if d.has_cone:
@@ -684,12 +754,18 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
             except Exception as exc:
                 logger.warning("design probe unavailable (%s): the search measures the error on the Cone output", exc)
             cev = ConeEvaluator(d.cone_v, d.cone_meta, ex_dir / "main" / "cone", cone_estimator, limits, probe=probe)
+            cev.configure(cfg.goal, primary)
             summary, rows = explore_cone(cev, d.cone_v, d.cone_meta, ex_dir / "main", cfg, float(bench["bound"]), primary)
             if summary is not None:
                 summary["error_measure"] = probe.describe if probe is not None else "Cone output, random vectors"
-                gi = GOAL_ORDER[cfg.goal][0]
-                better = [r for r in rows if r.get("objectives") is not None and r["cost"] <= cev.base_cost
-                          and r["objectives"][gi] < cev.base_objectives[gi]]
+                if cfg.goal == "lut_wce":
+                    better = [r for r in rows if r.get("objectives") is not None and r["luts"] < cev.base["luts"]]
+                    fronts.append((summary, better))
+                    better = [r for r in better if _within(r, limits)]
+                else:
+                    gi = GOAL_ORDER[cfg.goal][0]
+                    better = [r for r in rows if r.get("objectives") is not None and r["cost"] <= cev.base_cost
+                              and r["objectives"][gi] < cev.base_objectives[gi]]
                 pools.append((summary, sorted(better, key=lambda r: goal_key(r, cfg.goal, primary))))
         except Exception as exc:
             logger.warning("cone exploration unavailable: %s", exc)
@@ -703,6 +779,7 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
             dev = DesignEvaluator(d.exact_top_v, d.top, ex_dir / "main" / "design", estimator, limits, dict(d.sim_kw),
                                   d.evaluator.fmt, bench["relax_wire"], d.skip,
                                   lambda src, out: _normalize_rtl(src, d.top, out), d.exact_res, vectors=d.vectors)
+            dev.configure(cfg.goal, primary)
             info["design_stimulus"] = dev.stimulus
             techs: List[Any] = []
             if ppgs and want("ppg_design"):
@@ -714,7 +791,12 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
             design_cfg = dataclasses.replace(cfg, algorithm="OriginalTS" if cfg.algorithm == "NSGA2" else cfg.algorithm,
                                              budget_fe=min(cfg.budget_fe, DESIGN_BUDGET_FE))
             for s in explore(techs, {"design": dev}, ex_dir / "main", design_cfg, primary):
-                pools.append((s, [r for r in s["ranked"] if r["cost"] is not None and r["cost"] < s["base_cost"]]))
+                if cfg.goal == "lut_wce":
+                    rows = [r for r in _archive(s) if r.get("objectives") is not None and r["luts"] < dev.base["luts"]]
+                    fronts.append((s, rows))
+                    pools.append((s, sorted((r for r in rows if _within(r, limits)), key=lambda r: goal_key(r, cfg.goal, primary))))
+                else:
+                    pools.append((s, [r for r in s["ranked"] if r["cost"] is not None and r["cost"] < s["base_cost"]]))
         except Exception as exc:
             logger.warning("design-level exploration unavailable: %s", exc)
     logger.info("[Explore] %d pool(s): %s | algorithm %s | goal %s | limits %s", len(pools),
@@ -749,6 +831,8 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
 
         return _walk(rows, check, acc, cfg.tries, primary)
 
+    if fronts and cfg.front_points > 0:
+        info["design_front"] = _design_front(d, fronts, cfg, acc, cone_estimator, primary)
     with ThreadPoolExecutor(max_workers=max(1, min(cfg.jobs, 4))) as pool:
         results = list(pool.map(walk, pools))
     winners: List[Attempt] = []
