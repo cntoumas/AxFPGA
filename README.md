@@ -2,41 +2,52 @@
 
 Attribute-driven approximate computing for FPGAs, starting from standard Verilog.
 
-## Motivation
+The designer marks in plain Verilog which signals may be approximated and by how much. AxFPGA finds
+the logic behind those signals, explores approximate versions of it, and returns the cheapest design
+that meets the error limits, measured after synthesis for a Xilinx 7-series device (Zybo Z7-10,
+`xc7z010` by default).
 
-Approximate computing trades a bounded output error for less area and power. No commercial FPGA
-compiler accepts approximation directives, and most research tools work on their own netlist formats
-or need a modified compiler.
-
-AxFPGA needs neither. The designer marks, in plain Verilog, which signals may be approximated and by
-how much. The marks are IEEE 1364 attributes (`(* ... *)`), so the source stays legal Verilog for every
-tool. The open-source Yosys suite reads the attributes, and AxFPGA uses them to find, approximate and
-check the logic.
+The marks are IEEE 1364 attributes (`(* ... *)`), so the source stays legal Verilog for every tool.
+Synthesis and simulation use open-source tools only: Yosys (through `pyosys`) and Icarus Verilog.
+Vivado is optional and used only for place-and-route sign-off.
 
 ## How it works
 
-1. **Annotate.** Attributes on wires, regs or ports state what is relaxed and the error allowed.
+1. **Annotate.** Attributes on wires, regs or ports say what is relaxed and how much error is allowed.
 2. **Extract.** Yosys elaborates the design. AxFPGA extracts the *Cone*: the combinational logic that
-   drives relaxed signals and no precise signal.
-3. **Approximate.** A library of techniques proposes approximate versions of the Cone:
-   - pre-characterized approximate 4-LUTs from the pyALS catalog, LUT pruning, output-bit pruning
-   - truncation of arithmetic operands, internal wires and outputs, with error compensation
-   - lower-part OR adders (LOA) and carry cut at 4-bit boundaries
-   - partial-product pruning of multipliers
-   - truncation of arithmetic behind internal registers
-4. **Explore.** Each site of the Cone (an adder, a multiplier, a wire, the output bus) gets one gene: the
-   technique applied there, or none, and its depth. NSGA-II searches the combinations for the designs
-   that meet the error bound and are best in three objectives: FPGA Logic Cells (`LUT + 2 x CARRY4`, DSP
-   slices weighted), activity power and logic depth, all after `synth_xilinx`. Points of the resulting
-   front are then refined with per-LUT rewrites. Random search and tabu search are available as baselines.
-5. **Select and verify.** The front point that is best for the goal (`area` by default, `power` or
-   `timing`) is put back into the full design and must pass, in order: resource savings, intact precise
-   outputs, the quality constraints on the application stimulus, the same on a held-out stimulus, and
-   SAT proofs (precise outputs identical; worst-case error within the bound when the metric is `WCE`).
-   A design that fails moves the selection to the next point of the front; after five failures the exact
-   design is kept. `MED` and `ER` are reported as measured.
-6. **Report.** The front, the selected design, utilization, activity-based power estimate, error
-   statistics, proof status and the accepted netlist.
+   drives the relaxed signals and no precise signal.
+3. **Explore.** Each *site* of the Cone gets one gene: the technique applied there (or none) and its
+   depth. A site is an adder, subtractor or multiplier, an internal wire, or the relaxed output bus.
+   NSGA-II searches the combinations. Every candidate is synthesized with `synth_xilinx` and simulated,
+   so cost and error are measured, not estimated. The best points of the joint search are then refined
+   LUT by LUT, and whole-Cone and whole-design techniques are searched alongside.
+4. **Select and verify.** Points of the front are put back into the full design, in goal order. A point
+   is accepted when it passes, in order: resource savings, intact precise outputs, the quality limits on
+   the application stimulus, the same on a held-out stimulus, and SAT proofs (optional). A rejected
+   point moves the selection to the next one; after `tries` rejections the exact design is kept.
+5. **Report.** The selected design, the front, utilization (LUT, CARRY4, FF, DSP), an activity-based
+   power estimate, every error metric, the application metric, and the accepted netlist.
+
+### Techniques
+
+| Technique | Level | What it does |
+|:--|:--|:--|
+| `joint` | Cone | Per-site genome. Operators: `trunc` (zero the low operand bits, optional mid correction), `loa` (lower-part OR adder), `nibble` (carry chain cut at 4-bit boundaries), `ppg` (partial-product pruning), `wire` and `out` (low bits of a wire or of the output tied to a constant) |
+| `joint+lut` | Cone | Front points of `joint`, mapped to 4-LUTs; a greedy search rewrites single LUTs from the pyALS catalog (distance 1 or 2, input dropping, constant 0) |
+| `pyals_catalog` | Cone | One pyALS catalog rewrite applied to every LUT of the Cone |
+| `pyals_prune` | Cone | Low-significance LUTs forced to constant 0, one or several |
+| `out_prune` | Cone | Low bits of the relaxed bus forced to 0 |
+| `ppg_design` | Design | Anti-diagonal partial-product pruning of every array multiplier in the design, one depth |
+| `trunc_reg` | Design | Operand truncation of the arithmetic behind internal registers (`--through-registers`) |
+
+### Goals
+
+| Goal | Search objectives | Selected design |
+|:--|:--|:--|
+| `area` (default) | Logic Cells (`LUT + 2 x CARRY4`, DSP weighted), power, logic depth | fewest Logic Cells |
+| `power` | same | lowest power that does not cost area |
+| `timing` | same | shallowest logic that does not cost area |
+| `lut_wce` | LUTs, primary error | fewest LUTs; up to `AXFPGA_FRONT_POINTS` front points are also synthesized in the full design and reported |
 
 ## Annotation example
 
@@ -52,11 +63,11 @@ module mac (
 ```
 
 | Attribute | Meaning |
-|---|---|
+|:--|:--|
 | `axc_relax` | the signal may be approximated |
 | `axc_precise` | the signal must stay exact |
 | `axc_bound` | maximum error allowed on the relaxed signal |
-| `axc_metric` | error measure the bound applies to: `WCE`, `MED` or `ER` |
+| `axc_metric` | the measure the bound applies to: `WCE`, `MED` or `ER` |
 
 ## Install
 
@@ -64,49 +75,93 @@ Requirements: Python 3.12, [uv](https://docs.astral.sh/uv/), Icarus Verilog (`iv
 Yosys 0.70 comes with the `pyosys` wheel; no system Yosys is needed.
 
 ```bash
-git clone --recurse-submodules <repo> AxFPGA && cd AxFPGA
+git clone --recurse-submodules https://github.com/cntoumas/AxFPGA.git && cd AxFPGA
 uv sync --extra dev
-.venv/bin/axfpga-yosys -V
 .venv/bin/python -m pytest tests
 ```
 
 ## Run
 
+One design:
+
 ```bash
-# one design
-axfpga -i benchmarks/mac/mac.v -o build/mac_run
-
-# minimise logic depth instead of area, with a smaller search
-axfpga -i benchmarks/mac/mac.v -o build/mac_timing --goal timing --budget 300
-
-# benchmark suite (AxBench and in-house designs) for the Zybo Z7-10 (xc7z010)
-scripts/run_axbench_zybo.sh
-
-# Vivado check of a suite run: exact and approximate netlists, placed and routed the same way
-python scripts/vivado_edif.py --run-build build/<run> --run-results reports/results.json --out reports/vivado_edif
+.venv/bin/axfpga -i benchmarks/mac/mac.v -o build/mac
+.venv/bin/axfpga -i benchmarks/mac/mac.v -o build/mac_timing --goal timing --budget 300
 ```
 
-`vivado_edif.py` writes both Yosys netlists as EDIF and runs `link_design`, `place_design`,
-`phys_opt_design` and `route_design` (no Vivado synthesis) with a 10 ns clock. Power comes from the SAIF
-of a post-route timing simulation on the application stimulus.
+The output folder holds `result.json` (format in `docs/schema/result.schema.json`), `flow_summary.json`,
+the approximate top level, the exact and approximate mapped netlists, and an SDC file.
 
-Settings are read from environment variables (`axfpga/config.py`): `AXFPGA_AXBENCH_ROOT` (AxBench
-checkout), `AXFPGA_YOSYS` (Yosys command), `AXFPGA_VIVADO` (Vivado executable, for comparison runs).
+Benchmark suite (13 AxBench designs and 10 in-house designs, `xc7z010`):
+
+```bash
+# every design except sobel_npu (needs more than 15 GB of memory; add -b sobel_npu to run it)
+.venv/bin/python scripts/run_pyals_yosys_suite.py --out-dir runs/my_run --build-dir build/my_run --jobs 4
+
+# a few designs, LUTs vs WCE, no proofs
+AXFPGA_GOAL=lut_wce AXFPGA_PROVE=0 AXFPGA_FRONT_POINTS=8 \
+  .venv/bin/python scripts/run_pyals_yosys_suite.py --out-dir runs/lutwce --build-dir build/lutwce \
+  -b fir_filter -b kogge_stone_16b
+.venv/bin/python scripts/lut_wce_report.py runs/lutwce/results.json
+```
+
+AxBench sources are read from `AXFPGA_AXBENCH_ROOT`.
+
+### Settings
+
+Environment variables (`axfpga/config.py`); command-line options override them.
+
+| Variable | Default | Meaning |
+|:--|:--|:--|
+| `AXFPGA_GOAL` | `area` | `area`, `power`, `timing` or `lut_wce` |
+| `AXFPGA_ALGORITHM` | `NSGA2` | also `PMOTS`, `random`, `OriginalTS`, `greedy` and others in `axfpga/explore/search.py` |
+| `AXFPGA_BUDGET_FE`, `AXFPGA_BUDGET_S` | 1000, 1800 | evaluations and seconds of the joint search |
+| `AXFPGA_POPULATION` | 40 | population size |
+| `AXFPGA_LUT_BUDGET_FE` | 200 | evaluations of the LUT refinement |
+| `AXFPGA_SEED` | 1 | search seed |
+| `AXFPGA_JOBS` | 1 | parallel evaluations |
+| `AXFPGA_TECHNIQUES` | all | comma-separated subset of the techniques |
+| `AXFPGA_TRIES` | 12 | front points checked in the full design before the exact design is kept |
+| `AXFPGA_PROVE` | 1 | SAT proofs of the accepted design; 0 for simulation checks only |
+| `AXFPGA_FRONT_POINTS` | 0 | front points synthesized in the full design and reported |
+| `AXFPGA_THROUGH_REGISTERS` | 0 | also approximate arithmetic behind internal registers |
+| `AXFPGA_AXBENCH_ROOT` | `~/Downloads/axbench-verilog` | AxBench checkout |
+| `AXFPGA_YOSYS`, `AXFPGA_VIVADO` | bundled, none | tool commands |
+| `AXFPGA_CACHE` | `build/.cache` | content-hash cache of synthesis and simulation results |
+
+### Vivado sign-off
+
+```bash
+.venv/bin/python scripts/vivado_edif.py --run-build build/<run> --run-results runs/<run>/results.json \
+  --out runs/<run>/vivado --vivado <path to vivado>
+```
+
+`vivado_edif.py` writes the exact and approximate Yosys netlists as EDIF and runs `link_design`,
+`place_design`, `phys_opt_design` and `route_design` with a 10 ns clock (no Vivado synthesis). Power comes
+from the SAIF of a post-route timing simulation on the application stimulus; `vivado_saif.py` holds that
+step.
+
+## Repository layout
+
+| Path | Contents |
+|:--|:--|
+| `axfpga/` | the framework: Cone extraction, `explore/` (sites, techniques, search, evaluation), acceptance, verification, power, reporting |
+| `benchmarks/` | in-house designs and the AxBench plugins and annotations (`benchmarks/axbench/annotations.py`) |
+| `scripts/` | suite runner, reports, algorithm comparison, Vivado sign-off |
+| `tests/` | unit and integration tests |
+| `docs/` | result schema and literature review |
+| `pyALS*/` | pyALS submodules; the LUT catalog is `pyALS-lut-catalog/lut_catalog.db` |
+
+Run outputs go to `build/` (working files) and `runs/` (reports); both are ignored by git.
 
 ## Status
 
-Working: annotation, Cone extraction, the technique library, the joint multi-objective search, selection
-by goal, simulation-based checking, formal proof of the selected design and reporting.
+Working: annotation, Cone extraction, the technique library, the joint multi-objective search, the
+`lut_wce` goal with full-design fronts, selection by goal, simulation and SAT checks, reporting, and
+Vivado sign-off of the selected netlists.
 
-In progress:
-
-- evaluation of the joint search on the 23 benchmark designs against the earlier per-technique search
-- approximation of arithmetic behind registers (`--through-registers`) with bounded verification
-
-Planned: Vivado implementation inside the flow, and a single command for the whole run.
-
-Cost and power numbers of the flow come from Yosys synthesis; `scripts/vivado_edif.py` checks them
-with Vivado.
+Cost and power come from Yosys synthesis and are estimates until checked with Vivado. The LUT techniques
+edit a 4-LUT mapping, while costs are counted on the 6-LUT `xc7` mapping.
 
 ## Acknowledgement
 

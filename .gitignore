@@ -1,30 +1,18 @@
+# Python
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
-.pytest_cache/
-.coverage
-htmlcov/
-dist/
-build/
 *.egg-info/
-.eggs/
 .venv/
+.pytest_cache/
+
+# run outputs
+build/
+runs/
+reports/
 *.vvp
 *.vcd
 *.saif
-tmp/
 *.log
-a.out
 
-
-# run outputs and local material
-reports/
-reports_cluster_*/
-reports_local_*/
-data/explore_cones/
-docs/phases/
+# local cluster scripts (user name, paths)
 scripts/cluster/
-.agent/
-.agents/
-.ua/
