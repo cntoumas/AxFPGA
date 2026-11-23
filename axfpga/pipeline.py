@@ -78,6 +78,7 @@ class DesignSpec:
     clock: Optional[str] = None             # explicit clock / reset ports (axc_clock / axc_reset attributes win)
     reset: Optional[str] = None
     reset_active_low: Optional[bool] = None
+    dont_care: List[str] = field(default_factory=list)   # top outputs neither relaxed nor checked for control
     relax_internal: List[str] = field(default_factory=list)   # "module.wire": also relaxed in every instance; the
                               # error is still measured on relax_wire
     through_registers: bool = True    # arithmetic behind internal registers may be approximated when the run
@@ -113,6 +114,7 @@ def annotate_verilog(
     reset: Optional[str] = None,
     reset_active_low: Optional[bool] = None,
     internal: Sequence[str] = (),
+    dont_care: Sequence[str] = (),
 ) -> List[Path]:
     """Insert IEEE Verilog attributes (* axc_relax *) and (* axc_precise *) into design files."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -163,6 +165,11 @@ def annotate_verilog(
                     pat_in_any = rf"\binput\s+((?:\[[^\]]+\]\s*)?{re.escape(p_sig)}\b)"
                     new_top = re.sub(pat_in_any, lambda m: f"{attr_p}input {m.group(1)}", new_top, count=1)
 
+            for name in dont_care:
+                pat_dc = rf"\boutput\s+((?:reg\s+|wire\s+)?(?:signed\s+)?(?:\[[^\]]+\]\s*)?{re.escape(name)}\b)"
+                new_top, k = re.subn(pat_dc, r"(* axc_dont_care *) output \g<1>", new_top, count=1)
+                if not k:
+                    raise ValueError(f"don't-care output '{name}' is not an output of {top_module}")
             modified = modified[:top_m.start()] + new_top + modified[top_m.end():]
         for item in internal:
             mod, wire = item.split(".", 1)
@@ -427,7 +434,8 @@ def _prepare(spec: DesignSpec, estimator: FpgaEstimator, cfg: RunConfig, work_di
             input_files=bench["files"], output_dir=annotated_dir, top_module=top_mod, relax_wire=bench["relax_wire"],
             precise_signals=bench["precise_signals"], bound=bench["bound"], metric=bench["metric"],
             attrs=bench["quality_attrs"], clock=bench["clock"], reset=bench["reset"],
-            reset_active_low=bench["reset_active_low"], internal=bench.get("relax_internal") or ())
+            reset_active_low=bench["reset_active_low"], internal=bench.get("relax_internal") or (),
+            dont_care=bench.get("dont_care") or ())
 
     cone_v, shell_v, meta_json = work / "extracted_cone.v", work / "top_shell.v", work / "cone_meta.json"
     through = bool(spec.through_registers and cfg.through_registers)

@@ -186,3 +186,51 @@ def test_koios_group_kept_out_of_all():
     tpu = next(b for b in koios if b["id"] == "koios_tpu_small_os")
     assert tpu["bound"] == 8.0 and tpu["relax_internal"] and len(tpu["patches"]) == 1
     assert tpu["quality_attrs"]["format"] == "s8x16"
+
+
+# ---------------------------------------------------------------- don't-care outputs, internal Cone, Vivado lanes
+_MAC = """module mac(input clk, input rst, input [7:0] a, input [7:0] b, output [15:0] y, output [15:0] z);
+  reg [7:0] ar, br;
+  reg [15:0] acc, zr;
+  wire [15:0] prod;
+  assign prod = ar * br;
+  always @(posedge clk) begin
+    if (rst) begin ar <= 0; br <= 0; acc <= 0; zr <= 0; end
+    else begin ar <= a; br <= b; acc <= acc + prod; zr <= prod; end
+  end
+  assign y = acc;
+  assign z = zr;
+endmodule
+"""
+
+
+def _extract(tmp_path, dont_care):
+    from axfpga.cone_extractor import ConeExtractor
+    from axfpga.pipeline import annotate_verilog
+    src = tmp_path / "mac.v"
+    src.write_text(_MAC)
+    files = annotate_verilog(input_files=[src], output_dir=tmp_path / "ann", top_module="mac", relax_wire="y",
+                             precise_signals=[], bound=8, attrs={"format": "u", "quality": "wce<=8"}, clock="clk",
+                             reset="rst", internal=["mac.prod"], dont_care=dont_care)
+    return ConeExtractor(files, top_module="mac", fold_resets=True).extract_safe_cone(
+        out_submod_path=tmp_path / "cone.v", out_top_path=tmp_path / "shell.v", out_meta_path=tmp_path / "meta.json")
+
+
+def test_internal_wire_puts_multiplier_in_cone(tmp_path):
+    meta = _extract(tmp_path, ["z"])
+    assert meta["status"] == "SUCCESS" and meta["cell_types"].get("$mul") == 1
+    assert meta["dont_care"] == ["z"]
+    assert [s["wire"] for s in meta["relaxed_signals"] if s.get("internal")] == ["prod"]
+
+
+def test_annotate_dont_care_needs_an_output(tmp_path):
+    with pytest.raises(ValueError):
+        _extract(tmp_path, ["nope"])
+
+
+def test_vivado_lane_decode():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import vivado_edif as ve
+    assert ve._lanes("ff01", 16, "s8x2") == [1, -1]
+    assert ve._lanes("ff01", 16, "s16") == [-255]
+    assert ve._lanes("ff01", 16, None) == [0xFF01]

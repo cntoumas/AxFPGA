@@ -48,6 +48,7 @@ SPECS = [
         "top_reason": "the real top reads weights from RAMs; its ht_out Cone is empty",
         "relax_wire": "ht_out",
         "relax_internal": ["signedmul.result", "qadd2.c"],
+        "dont_care": ["add_cf"],         # cell state: its error reaches ht_out, which is measured
         "precise_signals": [],
         "reset": "rst",                  # active-high hold: the gate registers load while rst is low
     },

@@ -307,6 +307,18 @@ def _dec(s: str, w: int, fmt: Optional[str]) -> Optional[int]:
     return u
 
 
+def _lanes(s: str, w: int, fmt: Optional[str]) -> Optional[List[int]]:
+    """Decoded lanes of a packed output word (one lane unless the format says sNxL)."""
+    if not fmt or "x" not in fmt:
+        v = _dec(s, w, fmt)
+        return None if v is None else [v]
+    try:
+        from axfpga.quality.formats import NumberFormat
+        return NumberFormat.parse(fmt).bind(w).decode_lanes(int(s, 16))
+    except ValueError:
+        return None
+
+
 def error_check(out: Path, d: str, ports: Dict[str, Any], meta: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Largest exact-vs-approximate difference per relaxed output, from the functional post-route outputs."""
     fe, fa = out / d / "exact/fsim/outputs.hex", out / d / "approx/fsim/outputs.hex"
@@ -314,16 +326,20 @@ def error_check(out: Path, d: str, ports: Dict[str, Any], meta: Dict[str, Any]) 
         return None
     e = [ln.split() for ln in fe.read_text().splitlines()]
     a = [ln.split() for ln in fa.read_text().splitlines()]
-    fm = {s["wire"]: (s["quality"].get("format"), s["bound"]) for s in meta.get("relaxed_signals", [])}
+    fm = {s["wire"]: ((s.get("quality") or {}).get("format"), s["bound"]) for s in meta.get("relaxed_signals", [])
+          if not s.get("internal")}
+    dont_care = set(meta.get("dont_care") or [])
     res = {"lines": len(e), "diff_lines": sum(1 for x, y in zip(e, a) if x != y), "outputs": {}, "other_diff": 0}
     for i, (n, w) in enumerate(ports["outputs"]):
         mx = 0
         for x, y in zip(e, a):
             if i >= len(x) or i >= len(y):
                 continue
-            u, v = _dec(x[i], w, fm.get(n, (None,))[0]), _dec(y[i], w, fm.get(n, (None,))[0])
+            u, v = _lanes(x[i], w, fm.get(n, (None,))[0]), _lanes(y[i], w, fm.get(n, (None,))[0])
             if u is not None and v is not None:
-                mx = max(mx, abs(u - v))
+                mx = max([mx] + [abs(p - q) for p, q in zip(u, v)])
+        if n in dont_care:
+            continue
         if n in fm:
             res["outputs"][n] = {"max_err": mx, "bound": fm[n][1]}
         else:
@@ -492,6 +508,7 @@ def main() -> None:
     ap.add_argument("--clk-ns", type=float, default=10.0)
     ap.add_argument("--stimulus", choices=("app", "power"), default="app")
     ap.add_argument("--vivado", default=os.environ.get("AXFPGA_VIVADO", "vivado"))
+    ap.add_argument("--part", default="", help="Vivado part for every design (default: the device of each result)")
     ap.add_argument("--parallel", type=int, default=4)
     ap.add_argument("--threads", type=int, default=2)
     ap.add_argument("--timeout", type=int, default=4 * 3600)
@@ -533,7 +550,7 @@ def main() -> None:
     impl = {} if a.force else {k: v for k, v in load("impl.json").items() if v.get("ok") and v.get("clk_ns") == a.clk_ns}
     if not a.report_only:
         jobs = [dict(design=d, variant=v, netlist=str(info[d]["bdir"] / VARIANTS[v]), top=info[d]["r"]["top"],
-                     part=info[d]["r"]["device"], clk=info[d]["ports"]["clk"], period=a.clk_ns, dir=str(out / d / v),
+                     part=a.part or info[d]["r"]["device"], clk=info[d]["ports"]["clk"], period=a.clk_ns, dir=str(out / d / v),
                      vivado=a.vivado, threads=a.threads, timeout=a.timeout)
                 for d in ids for v in info[d]["variants"] if (d, v) not in impl]
         jobs.sort(key=lambda j: -Path(j["netlist"]).stat().st_size)

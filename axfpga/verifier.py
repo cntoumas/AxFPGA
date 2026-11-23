@@ -95,7 +95,8 @@ class FormalControlVerifier:
                 outputs.append({"name": name, "width": wire.width, "is_signed": bool(wire.is_signed)})
 
         relaxed_names = {s["wire"] for s in self.meta.get("relaxed_signals", [])}
-        precise_outputs = [out for out in outputs if out["name"] not in relaxed_names]
+        skip = relaxed_names | set(self.meta.get("dont_care") or [])
+        precise_outputs = [out for out in outputs if out["name"] not in skip]
 
         # Identify clk and reset: axc_clock/axc_reset (cone meta), else name guess (warns)
         cr = resolve_clock_reset(inputs, self.meta)
@@ -251,7 +252,7 @@ class FormalControlVerifier:
             is_sequential = clk_name is not None
             if is_sequential:
                 lines.append("async2sync")
-            lines.extend(["flatten", "opt_clean", "setundef -undriven -zero", "setundef -zero"])   # undriven nets and x bits: the same in both copies
+            lines.extend(["flatten", "opt_clean", "setundef -undriven -zero"])   # undriven nets: the same in both copies
 
             checked_names = [o["name"] for o in precise_outputs]
             method = "bmc+temporal_induction" if is_sequential else "combinational_sat"
@@ -710,6 +711,7 @@ class MiterVerifier:
         outputs = ports_info["outputs"]
 
         relaxed_names = {s["wire"]: s for s in self.meta.get("relaxed_signals", []) if not s.get("internal")}
+        dont_care = set(self.meta.get("dont_care") or [])
         if not relaxed_names:
             sig = self.meta.get("relax_signal") or self.meta.get("relax_wire")
             if sig:
@@ -847,7 +849,7 @@ class MiterVerifier:
 
         for out in outputs:
             name = out["name"]
-            if name not in relaxed_names:
+            if name not in relaxed_names and name not in dont_care:
                 lines.extend([
                     f"      if ({name}_exact !== {name}_approx) begin",
                     f"        $display(\"[ERROR: CYCLE %0d] Precise output mismatch on '{name}': exact=%h approx=%h\", cycle_count, {name}_exact, {name}_approx);",

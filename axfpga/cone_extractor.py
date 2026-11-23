@@ -280,6 +280,8 @@ class ConeExtractor:
             if has_precise:
                 for i in range(wire.width):
                     precise_seeds.add(dsu.find((wname, i)))
+            elif wire.port_output and not has_relax and "axc_dont_care" in raw_attrs:
+                port_meta.setdefault("dont_care", []).append(wname.lstrip("\\"))
             elif wire.port_output and not has_relax:
                 # Unannotated primary outputs default to precise
                 for i in range(wire.width):
