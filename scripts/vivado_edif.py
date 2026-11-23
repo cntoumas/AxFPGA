@@ -218,7 +218,7 @@ def tb_text(top: str, ports: Dict[str, Any], vec: str, period: float, lat: List[
         if rst:
             L.append(f"    {ident(rst)} = {on};")
         L += [f"    in_{safe(n)} = 0;" for n, _ in ins]
-        L += [f'    fi = $fopen("{vec}", "r"); fo = $fopen("outputs.hex", "w");',
+        L += [f'    fi = $fopen("{vec}", "r"); fo = $fopen("outputs.hex", "w"); if (fi == 0) begin $display("AXS no stimulus file"); $finish; end',
               f"    #{GSR_NS + half + 4 * period + off0:.3f};"]
         if rst:
             L.append(f"    {ident(rst)} = {off};")
@@ -227,7 +227,7 @@ def tb_text(top: str, ports: Dict[str, Any], vec: str, period: float, lat: List[
               f"    #{w1:.3f}; {wr}"]
     else:
         L += ["  initial begin"] + [f"    in_{safe(n)} = 0;" for n, _ in ins]
-        L += [f'    fi = $fopen("{vec}", "r"); fo = $fopen("outputs.hex", "w");', f"    #{GSR_NS:.3f};",
+        L += [f'    fi = $fopen("{vec}", "r"); fo = $fopen("outputs.hex", "w"); if (fi == 0) begin $display("AXS no stimulus file"); $finish; end', f"    #{GSR_NS:.3f};",
               '    $display("AXS start");', "    while (!$feof(fi)) begin", f"      {rd}",
               f"      if (r == {len(ins)}) begin #{period:.3f}; {wr} end", "    end"]
     L += ['    $display("AXS end");', "    $fclose(fi); $fclose(fo); $finish;", "  end", "endmodule"]
@@ -516,6 +516,8 @@ def main() -> None:
         vec = bdir / ("app/app_exact_vectors.hex" if a.stimulus == "app" else "power/pwr_exact_vectors.hex")
         if not vec.exists():
             vec = bdir / "power/pwr_exact_vectors.hex"
+        if not vec.exists():
+            sys.exit(f"{d}: stimulus file {vec} missing; run scripts/regen_vectors.py first")
         variants = [v for v, fn in VARIANTS.items() if (bdir / fn).exists() and not (v == "approx" and r["fell_back"])]
         info[d] = dict(r=r, bdir=bdir, ports=ports, meta=meta, vec=str(vec), variants=variants)
 
