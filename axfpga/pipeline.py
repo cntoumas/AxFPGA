@@ -13,7 +13,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from pyosys import libyosys as ys
 from axfpga.activity_power import estimate_dynamic_power, run_vector_sim
@@ -78,6 +78,8 @@ class DesignSpec:
     clock: Optional[str] = None             # explicit clock / reset ports (axc_clock / axc_reset attributes win)
     reset: Optional[str] = None
     reset_active_low: Optional[bool] = None
+    relax_internal: List[str] = field(default_factory=list)   # "module.wire": also relaxed in every instance; the
+                              # error is still measured on relax_wire
     through_registers: bool = True    # arithmetic behind internal registers may be approximated when the run
                               # asks for it (RunConfig.through_registers)
     annotated: bool = False   # sources already carry (* axc_relax *) / (* axc_precise *); do not insert attributes.
@@ -110,6 +112,7 @@ def annotate_verilog(
     clock: Optional[str] = None,
     reset: Optional[str] = None,
     reset_active_low: Optional[bool] = None,
+    internal: Sequence[str] = (),
 ) -> List[Path]:
     """Insert IEEE Verilog attributes (* axc_relax *) and (* axc_precise *) into design files."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -131,6 +134,7 @@ def annotate_verilog(
             roles.append('axc_reset="low"' if reset_active_low else "axc_reset")
         return f"(* {', '.join(roles)} *) "
 
+    found = {item: 0 for item in internal}
     for fpath in input_files:
         content = fpath.read_text(encoding="utf-8", errors="ignore")
         modified = content
@@ -160,12 +164,30 @@ def annotate_verilog(
                     new_top = re.sub(pat_in_any, lambda m: f"{attr_p}input {m.group(1)}", new_top, count=1)
 
             modified = modified[:top_m.start()] + new_top + modified[top_m.end():]
+        for item in internal:
+            mod, wire = item.split(".", 1)
+            modified, n = _annotate_internal(modified, mod, wire)
+            found[item] += n
 
         out_path = output_dir / fpath.name
         out_path.write_text(modified, encoding="utf-8")
         annotated_files.append(out_path)
-
+    missing = [k for k, n in found.items() if not n]
+    if missing:
+        raise ValueError(f"internal relaxed wire(s) not declared in their module: {', '.join(missing)}")
     return annotated_files
+
+
+def _annotate_internal(text: str, module: str, wire: str) -> Tuple[str, int]:
+    """(* axc_relax, axc_internal *) on the declaration of wire in every definition of module."""
+    count, out, pos = 0, [], 0
+    decl = re.compile(rf"(?m)^([ \t]*)((?:output(?:\s+(?:wire|reg))?|wire|reg)(?![\w$])\s*(?:signed\s*)?"
+                      rf"(?:\[[^\]]+\]\s*)?{re.escape(wire)}\b)")
+    for m in re.finditer(rf"\bmodule\s+{re.escape(module)}\b.*?\bendmodule\b", text, re.DOTALL):
+        block, k = decl.subn(r"\g<1>(* axc_relax, axc_internal *) \g<2>", m.group(0), count=1)
+        out += [text[pos:m.start()], block]
+        pos, count = m.end(), count + k
+    return "".join(out) + text[pos:], count
 
 
 def _patched_files(spec: DesignSpec, work: Path) -> List[Path]:
@@ -290,6 +312,9 @@ def _formal_checks(exact_top_v: Path, approx_top_v: Path, cone_v: Path, approx_c
     ctrl = _formal_control(exact_top_v, approx_top_v, meta_json, timeout)
     if not check_wce:
         return ctrl, "N/A (metric is not a worst-case bound)"
+    meta = json.loads(Path(meta_json).read_text()) if meta_json and Path(meta_json).exists() else {}
+    if any(sig.get("internal") for sig in meta.get("relaxed_signals") or []):
+        return ctrl, "N/A (internal relaxed wires: errors measured on the application stream)"
     try:
         wce = FormalWceVerifier(exact_cone_vlog=cone_v, approx_cone_vlog=approx_cone_v, meta_json=meta_json,
                                 timeout=timeout, signed_outputs="sub" in top_mod.lower()).verify().get("status", "ERROR")
@@ -402,11 +427,12 @@ def _prepare(spec: DesignSpec, estimator: FpgaEstimator, cfg: RunConfig, work_di
             input_files=bench["files"], output_dir=annotated_dir, top_module=top_mod, relax_wire=bench["relax_wire"],
             precise_signals=bench["precise_signals"], bound=bench["bound"], metric=bench["metric"],
             attrs=bench["quality_attrs"], clock=bench["clock"], reset=bench["reset"],
-            reset_active_low=bench["reset_active_low"])
+            reset_active_low=bench["reset_active_low"], internal=bench.get("relax_internal") or ())
 
     cone_v, shell_v, meta_json = work / "extracted_cone.v", work / "top_shell.v", work / "cone_meta.json"
     through = bool(spec.through_registers and cfg.through_registers)
-    meta = ConeExtractor(annotated_files, top_module=top_mod, through_registers=through).extract_safe_cone(
+    meta = ConeExtractor(annotated_files, top_module=top_mod, through_registers=through,
+                         fold_resets=bool(bench.get("relax_internal"))).extract_safe_cone(
         submod_tag=f"{top_mod}_axc_cone_0", out_submod_path=cone_v, out_top_path=shell_v, out_meta_path=meta_json)
     logger.info("Cone extraction status: %s | Safe cells: %d", meta.get("status"), len(meta.get("safe_cells", [])))
     if bench["annotated"] and meta.get("relaxed_signals"):
@@ -604,6 +630,8 @@ def _report(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig, accepted: Opt
         "accepted": accepted.candidate if accepted is not None and accepted.info.get("technique") == "trunc_reg" else None}
     eu, au = _util(d.exact_res, exact_pwr), _util(approx_res, approx_pwr)
     out_bits = dict(d.ports["outputs"]).get(wire)   # width of the relaxed output (full scale = 2^bits - 1)
+    if getattr(ev.fmt, "lanes", 1) > 1:
+        out_bits = ev.fmt.width                      # lane width
     return {
         "id": d.spec.id,
         "name": bench["name"],
@@ -615,6 +643,7 @@ def _report(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig, accepted: Opt
         "method": method,
         "fell_back": fell_back,
         "fallback_reason": fallback_reason,
+        "over_bound": None if fell_back else accepted.info.get("over_bound"),
         "exact_rewrite": bool(not fell_back and errs["wce"] == 0 and heldout is not None
                               and (heldout.get("errors") or {}).get("wce") == 0),
         "metric": bench["metric"],
@@ -698,6 +727,43 @@ def _walk(rows: List[Dict[str, Any]], check, acc: Acceptance, tries: int, primar
         if a.gate in ("control", "quality", "held-out", "proof"):
             cap = err / 2.0          # the search measures sampled error; a point of the same error would fail again
     return None, out
+
+
+def _violation(row: Dict[str, Any], limits: Dict[str, float]) -> float:
+    """Largest relative excess err/limit - 1 of a searched point over the limits."""
+    errs = row.get("errors") or {}
+    return max([errs[m] / thr - 1.0 for m, thr in limits.items() if thr and errs.get(m) is not None] or [0.0])
+
+
+def _over_bound(pools: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]], check, limits: Dict[str, float],
+                cfg: RunConfig, prove=None) -> Optional[Attempt]:
+    """--no-exact-fallback: the saving point of smallest limit violation, checked without the quality gates."""
+    seen, cands = set(), []
+    for s, rows in pools:
+        for row in rows:
+            k = (s["technique"], row.get("describe"), json.dumps(row.get("genome"), sort_keys=True, default=str))
+            if k not in seen and row.get("errors") is not None:
+                seen.add(k)
+                cands.append((_violation(row, limits), s, row))
+    cands.sort(key=lambda t: (t[0], t[2].get("cost") or 0))
+    logger.info("[Explore] no design within the limits: %d over-bound candidate(s), least violation first", len(cands))
+    for i, (_, s, row) in enumerate(cands[:cfg.tries]):
+        try:
+            a = check(s, row, i, relaxed=True)
+        except Exception as exc:
+            logger.warning("over-bound check failed: %s", str(exc)[:200])
+            continue
+        if a is not None and a.outcome == PASSED:
+            a.formal_control, a.formal_wce = "N/A (over-bound design, not proven)", "N/A (over-bound design)"
+            if prove is not None:                  # control outputs still proven; the WCE bound is exceeded by design
+                a.formal_control = prove(a.top_v, a.cone_v)[0]
+                if a.formal_control == "FALSIFIED":
+                    a.reject("proof", "formal control=FALSIFIED")
+                    continue
+            a.outcome = ACCEPTED
+            logger.info("  OVER BOUND %s: %s", a.candidate, "; ".join(a.info["over_bound"]) or "within limits")
+            return a
+    return None
 
 
 def _within(row: Dict[str, Any], limits: Dict[str, float]) -> bool:
@@ -841,34 +907,34 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
     logger.info("[Explore] %d pool(s): %s | algorithm %s | goal %s | limits %s", len(pools),
                 ", ".join(s["technique"] for s, _ in pools), cfg.algorithm, cfg.goal, limits)
 
+    def check(s: Dict[str, Any], row: Dict[str, Any], i: int, relaxed: bool = False) -> Attempt:
+        cone_level = s["level"] == "cone"
+        tag = f"{'ob_' if relaxed else ''}{s['technique']}_{i}"
+        label = f"{row.get('technique') or s['technique']}: {row['describe']}"[:160]
+        extra = {"technique": row.get("technique") or s["technique"], "search_cost": row["cost"],
+                 "search_objectives": row.get("objectives"), "genome": row["genome"]}
+        a: Optional[Attempt] = None
+        for variant in (cfg.cone_variants if cone_level else ("design",)):
+            vdir = d.work / "explore_check" / tag / variant
+            vdir.mkdir(parents=True, exist_ok=True)
+            cone_a, top_a = None, Path(row["path"])
+            if cone_level:
+                cone_a, top_a = vdir / "approx_cone.v", vdir / "final_top.v"
+                src = Path(row["path"]) if variant == "raw" else remap(Path(row["path"]), cone_estimator, vdir / "remapped_cone.v")
+                if a is not None and probe is not None and src != Path(row["path"]) and not probe.same(src, Path(row["path"])):
+                    logger.warning("%s: the remapped Cone does not behave as the raw one in simulation; variant skipped", label)
+                    continue
+                shutil.copy(src, cone_a)
+                _reintegrate(bench, vdir, d.shell_v, d.cone_v, cone_a, top_a)
+            a = acc.check(top_a, label, variant, vdir, f"x_{tag}_{variant}", cone_a, info=extra, relaxed=relaxed)
+            attempts.append(a)
+            if a.outcome == PASSED or a.gate != "savings":
+                break                      # an error failure is the same for both variants
+        return a
+
     def walk(pool: Tuple[Dict[str, Any], List[Dict[str, Any]]]) -> Tuple[Optional[Attempt], Dict[str, Any]]:
         s, rows = pool
-        cone_level = s["level"] == "cone"
-
-        def check(row: Dict[str, Any], i: int) -> Attempt:
-            label = f"{row.get('technique') or s['technique']}: {row['describe']}"[:160]
-            extra = {"technique": row.get("technique") or s["technique"], "search_cost": row["cost"],
-                     "search_objectives": row.get("objectives"), "genome": row["genome"]}
-            a: Optional[Attempt] = None
-            for variant in (cfg.cone_variants if cone_level else ("design",)):
-                vdir = d.work / "explore_check" / f"{s['technique']}_{i}" / variant
-                vdir.mkdir(parents=True, exist_ok=True)
-                cone_a, top_a = None, Path(row["path"])
-                if cone_level:
-                    cone_a, top_a = vdir / "approx_cone.v", vdir / "final_top.v"
-                    src = Path(row["path"]) if variant == "raw" else remap(Path(row["path"]), cone_estimator, vdir / "remapped_cone.v")
-                    if a is not None and probe is not None and src != Path(row["path"]) and not probe.same(src, Path(row["path"])):
-                        logger.warning("%s: the remapped Cone does not behave as the raw one in simulation; variant skipped", label)
-                        continue
-                    shutil.copy(src, cone_a)
-                    _reintegrate(bench, vdir, d.shell_v, d.cone_v, cone_a, top_a)
-                a = acc.check(top_a, label, variant, vdir, f"x_{s['technique']}_{i}_{variant}", cone_a, info=extra)
-                attempts.append(a)
-                if a.outcome == PASSED or a.gate != "savings":
-                    break                      # an error failure is the same for both variants
-            return a
-
-        return _walk(rows, check, acc, cfg.tries, primary)
+        return _walk(rows, lambda row, i: check(s, row, i), acc, cfg.tries, primary)
 
     if fronts and cfg.front_points > 0:
         info["design_front"] = _design_front(d, fronts, cfg, acc, cone_estimator, primary)
@@ -886,6 +952,12 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
         info["techniques"].append(s)
         if a is not None:
             winners.append(a)
+    if not winners and cfg.no_exact_fallback:
+        best = _over_bound(fronts + pools, check, limits, cfg, acc.tools.prove)
+        if best is not None:
+            info["winner"] = {"technique": best.info["technique"], "candidate": best.candidate,
+                              "genome": best.info.get("genome"), "over_bound": best.info["over_bound"]}
+            return best, None, info
     if not winners:
         reasons = [r for _, w in results for r in w["reasons"]]
         reason = ("the search found no point that improves the goal within the error limits" if not any(rows for _, rows in pools)

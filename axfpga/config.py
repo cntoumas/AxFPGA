@@ -73,6 +73,7 @@ class RunConfig:
     formal_timeout_s: int = 120
     prove: bool = True                        # formal proofs of accepted designs; off: simulation checks only
     front_points: int = 0                     # Cone front points synthesized in the full design and reported
+    no_exact_fallback: bool = False           # no design within the limits: keep the least-violating one that saves
 
     def __post_init__(self) -> None:
         if self.goal not in GOALS:
@@ -96,6 +97,8 @@ class RunConfig:
             kw["techniques"] = techs
         if env.get("AXFPGA_PROVE", "").strip():
             kw["prove"] = env["AXFPGA_PROVE"].strip() not in ("0", "false", "no", "off")
+        if env.get("AXFPGA_NO_EXACT_FALLBACK", "").strip():
+            kw["no_exact_fallback"] = env["AXFPGA_NO_EXACT_FALLBACK"].strip() not in ("0", "false", "no", "off")
         if env.get("AXFPGA_THROUGH_REGISTERS", "").strip():
             kw["through_registers"] = env["AXFPGA_THROUGH_REGISTERS"].strip() not in ("0", "false", "no", "off")
         kw.update({k: v for k, v in overrides.items() if v is not None})

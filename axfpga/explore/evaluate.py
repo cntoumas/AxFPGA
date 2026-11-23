@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import os
 import random
 import re
 import subprocess
@@ -35,6 +36,12 @@ _XILINX_PRIM = re.compile(r"\b(LUT[1-6](?:_2)?|CARRY4|MUXF[78]|FDRE|FDSE|FDCE|FD
 LOWER_METRICS = ("wce", "med", "mred", "er", "rmse")
 ERR_CAP = 4.0           # (metric, error) goals: the search covers errors up to this multiple of each limit
 CONTEXT_MAX_S = 30.0    # in-context costing only when the exact design synthesizes within this time
+
+
+def context_max_s() -> float:
+    """CONTEXT_MAX_S, or AXFPGA_CONTEXT_MAX_S when set."""
+    v = os.environ.get("AXFPGA_CONTEXT_MAX_S", "").strip()
+    return float(v) if v else CONTEXT_MAX_S
 
 
 WCE_GOALS = {"lut_wce": "luts", "power_wce": "power_mw"}     # Pareto goals on (metric, primary error)
@@ -214,6 +221,7 @@ class ConeEvaluator(GoalMixin):
         self.out_width = info["width"]
         self.fmt_kind = fmt["kind"] if fmt else ("s" if info.get("signed") else "u")
         self.fmt_width = fmt["width"] if fmt else info["width"]
+        self.fmt_lanes = int((fmt or {}).get("lanes") or 1)
         self.err_width = self.fmt_width
         # inout ports (a cone can drive a bus it also reads) are connected once, as outputs;
         # the testbench drives them weakly, so the bits the cone only reads carry stimulus
@@ -237,7 +245,7 @@ class ConeEvaluator(GoalMixin):
         if self.context is not None:
             try:
                 self.base = self._cost(self.exact_v, "exact")
-                if self.base.get("synth_s", 0.0) > CONTEXT_MAX_S:
+                if self.base.get("synth_s", 0.0) > context_max_s():
                     logger.info("design synthesis takes %.0f s: Cone cost measured on the isolated Cone", self.base["synth_s"])
                     self.context = None
             except Exception as exc:
@@ -392,7 +400,8 @@ endmodule
         w = self.fmt_width
         mask = (1 << w) - 1
         vals = []
-        for x in raw:
+        lanes = [(x >> (i * w)) for x in raw for i in range(self.fmt_lanes)] if self.fmt_lanes > 1 else raw
+        for x in lanes:
             x &= mask
             if self.fmt_kind == "s" and w > 0:
                 vals.append(float(x - (1 << w) if (x >> (w - 1)) & 1 else x))

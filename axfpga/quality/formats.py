@@ -1,14 +1,14 @@
-"""Number formats of a relaxed output word: unsigned, two's complement, sign-magnitude, optional fractional bits."""
+"""Number formats of a relaxed output word: unsigned, two's complement, sign-magnitude, optional fractional bits and lanes."""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
-from typing import Optional
+from typing import List, Optional
 
 from .errors import QualityError
 
-_FMT = re.compile(r"^(sm|s|u)(\d+)?(?:q(\d+))?$")
+_FMT = re.compile(r"^(sm|s|u)(\d+)?(?:q(\d+))?(?:x(\d+))?$")
 
 
 @dataclass(frozen=True)
@@ -16,26 +16,32 @@ class NumberFormat:
     kind: str                       # "u" | "s" | "sm"
     width: Optional[int] = None     # None until bound to a wire
     frac: int = 0
+    lanes: int = 1                  # packed bus of N words of this format, lane 0 in the LSBs
 
     @classmethod
     def parse(cls, text: str, wire: str = "") -> "NumberFormat":
         m = _FMT.match(str(text).strip().lower())
         if not m:
-            raise QualityError(f"axc_format of '{wire}': cannot parse '{text}'; expected u|s|sm [width] [q frac], e.g. 'sm16q9'")
+            raise QualityError(f"axc_format of '{wire}': cannot parse '{text}'; expected u|s|sm [width] [q frac] [x lanes], e.g. 'sm16q9', 's8x16'")
         kind = m.group(1)
         width = int(m.group(2)) if m.group(2) is not None else None
         frac = int(m.group(3)) if m.group(3) is not None else 0
+        lanes = int(m.group(4)) if m.group(4) is not None else 1
+        if lanes < 1:
+            raise QualityError(f"axc_format of '{wire}': lane count must be at least 1 in '{text}'")
         if width is not None and width < 1:
             raise QualityError(f"axc_format of '{wire}': cannot parse '{text}'; expected u|s|sm [width] [q frac], e.g. 'sm16q9'")
         if width is not None and frac > width:
             raise QualityError(f"axc_format of '{wire}': fractional bits {frac} exceed the width {width}")
-        return cls(kind, width, frac)
+        return cls(kind, width, frac, lanes)
 
     def bind(self, wire_width: int, wire: str = "") -> "NumberFormat":
-        """Fill in the width (default: the wire width) and check it against the wire."""
-        w = self.width if self.width is not None else int(wire_width)
-        if w > wire_width:
+        """Fill in the lane width (default: the wire width over the lanes) and check it against the wire."""
+        w = self.width if self.width is not None else int(wire_width) // self.lanes
+        if self.lanes == 1 and w > wire_width:
             raise QualityError(f"axc_format of '{wire}': width {w} exceeds the wire width {wire_width}")
+        if w < 1 or w * self.lanes > wire_width:
+            raise QualityError(f"axc_format of '{wire}': {self.lanes} lanes of width {w} exceed the wire width {wire_width}")
         if self.frac > w:
             raise QualityError(f"axc_format of '{wire}': fractional bits {self.frac} exceed the width {w}")
         return replace(self, width=w)
@@ -58,6 +64,11 @@ class NumberFormat:
             return -mag if (value >> (w - 1)) & 1 else mag
         return value
 
+    def decode_lanes(self, value: int) -> List[int]:
+        """Decoded lanes of a packed word, lane 0 first."""
+        w, m, value = self._w(), (1 << self._w()) - 1, int(value)
+        return [self.decode((value >> (i * w)) & m) for i in range(self.lanes)]
+
     def decode_real(self, value: int) -> float:
         return self.decode(value) / float(1 << self.frac)
 
@@ -79,4 +90,5 @@ class NumberFormat:
         return float((1 << w) - 1) if self.kind == "u" else float((1 << (w - 1)) - 1)
 
     def __str__(self) -> str:
-        return f"{self.kind}{'' if self.width is None else self.width}{'q%d' % self.frac if self.frac else ''}"
+        return (f"{self.kind}{'' if self.width is None else self.width}{'q%d' % self.frac if self.frac else ''}"
+                f"{'x%d' % self.lanes if self.lanes > 1 else ''}")

@@ -16,3 +16,6 @@ reports/
 
 # local cluster scripts (user name, paths)
 scripts/cluster/
+
+# local skylla runner scripts (user name, host)
+scripts/skylla/

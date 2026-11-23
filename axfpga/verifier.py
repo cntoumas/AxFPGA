@@ -79,7 +79,8 @@ class FormalControlVerifier:
     def _inspect_signals(self) -> Dict[str, Any]:
         """Inspect input and output ports of top module to separate control and relaxed signals."""
         design = ys.Design()
-        ys.run_pass(f"read_verilog -sv {self.exact_vlog}; hierarchy -check -auto-top; proc; opt_clean", design)
+        top_cmd = f"-top {self.meta['top_module']}" if self.meta.get("top_module") else "-auto-top"
+        ys.run_pass(f"read_verilog -sv {self.exact_vlog}; hierarchy -check {top_cmd}; proc; opt_clean", design)
         top = design.top_module()
         self.top_module = top.name.str().lstrip("\\")
 
@@ -202,7 +203,7 @@ class FormalControlVerifier:
         miter_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return miter_path
 
-    @cache.cached_verify("formal")
+    @cache.cached_verify("formal_ctrl")      # own namespace: results before the undriven-net fix are not reused
     def verify(self) -> Dict[str, Any]:
         """Execute Yosys SAT temporal induction to prove bit-exact control preservation."""
         sig_info = self._inspect_signals()
@@ -250,7 +251,7 @@ class FormalControlVerifier:
             is_sequential = clk_name is not None
             if is_sequential:
                 lines.append("async2sync")
-            lines.extend(["flatten", "opt_clean"])
+            lines.extend(["flatten", "opt_clean", "setundef -undriven -zero", "setundef -zero"])   # undriven nets and x bits: the same in both copies
 
             checked_names = [o["name"] for o in precise_outputs]
             method = "bmc+temporal_induction" if is_sequential else "combinational_sat"
@@ -455,6 +456,8 @@ class FormalWceVerifier:
         if not self.target_signals:
             raise ValueError("FormalWceVerifier: no relaxed signal to check (meta_json has no relaxed_signals)")
         for idx, sig in enumerate(self.target_signals):
+            if sig.get("internal"):
+                continue                       # an internal relaxed wire has no bound of its own
             hint = sig.get("cone_output")      # the extractor's own record of which cone port carries the relaxed wire
             if hint and hint not in out_map:
                 continue                       # this relaxed wire is carried by another cone: not this cone's bound
@@ -463,12 +466,12 @@ class FormalWceVerifier:
             width = port_meta["width"]
             is_signed = port_meta.get("is_signed", False) or self.signed_outputs
             # An explicit axc_format decides how the words are read, as it does for every measured error.
-            fmt_kind, fmt_w = None, width
+            fmt_kind, fmt_w, lanes = None, width, 1
             fmt_text = (sig.get("quality") or {}).get("format")
             if fmt_text:
                 from axfpga.quality.formats import NumberFormat
                 nf = NumberFormat.parse(fmt_text).bind(width)
-                fmt_kind, fmt_w = nf.kind, nf.width
+                fmt_kind, fmt_w, lanes = nf.kind, nf.width, nf.lanes
                 if fmt_kind == "sm" and fmt_w < 2:
                     fmt_kind = "u"
                 is_signed = fmt_kind == "s"
@@ -480,6 +483,26 @@ class FormalWceVerifier:
             bound_val = int(round(float(raw_bound)))
 
             ext_w = width + 1
+            if lanes > 1:
+                for ln in range(lanes):            # one violation per lane
+                    lo, hi, k = ln * fmt_w, ln * fmt_w + fmt_w - 1, f"{idx}_{ln}"
+
+                    def lane(side: str) -> str:
+                        w_ = f"{side}_{wire_name}"
+                        if fmt_kind == "sm" and fmt_w > 1:
+                            mag = f"$signed({{1'b0, {w_}[{hi - 1}:{lo}]}})"
+                            return f"({w_}[{hi}] ? -{mag} : {mag})"
+                        if fmt_kind == "s":
+                            return f"$signed({w_}[{hi}:{lo}])"
+                        return f"$signed({{1'b0, {w_}[{hi}:{lo}]}})"
+                    e_, a_ = lane("exact"), lane("approx")
+                    lines.extend([
+                        f"  wire signed [{fmt_w + 1}:0] raw_diff_{k} = {e_} - {a_};",
+                        f"  wire [{fmt_w + 1}:0] abs_diff_{k} = raw_diff_{k}[{fmt_w + 1}] ? -raw_diff_{k} : raw_diff_{k};",
+                        f"  wire viol_{k} = (abs_diff_{k} > 64'd{bound_val});",
+                    ])
+                    viol_terms.append(f"viol_{k}")
+                continue
             if fmt_kind == "sm":
                 def dec(side: str) -> str:
                     w_ = f"{side}_{wire_name}"
@@ -666,7 +689,8 @@ class MiterVerifier:
     def _inspect_module_ports(self) -> Dict[str, Any]:
         """Inspect input and output ports of top module."""
         design = ys.Design()
-        ys.run_pass(f"read_verilog -sv {self.exact_vlog}; hierarchy -check -auto-top; proc; opt_clean", design)
+        top_cmd = f"-top {self.top_module}" if self.top_module and self.top_module != "top" else "-auto-top"
+        ys.run_pass(f"read_verilog -sv {self.exact_vlog}; hierarchy -check {top_cmd}; proc; opt_clean", design)
         top = design.top_module()
         inputs = []
         outputs = []
@@ -685,7 +709,7 @@ class MiterVerifier:
         inputs = ports_info["inputs"]
         outputs = ports_info["outputs"]
 
-        relaxed_names = {s["wire"]: s for s in self.meta.get("relaxed_signals", [])}
+        relaxed_names = {s["wire"]: s for s in self.meta.get("relaxed_signals", []) if not s.get("internal")}
         if not relaxed_names:
             sig = self.meta.get("relax_signal") or self.meta.get("relax_wire")
             if sig:
@@ -1068,6 +1092,8 @@ class MiterVerifier:
             bound_passed = True
             metric_results = []
             for sig in self.meta.get("relaxed_signals", []):
+                if sig.get("internal"):
+                    continue                   # measured through the design output instead
                 metric = (sig.get("metric") or "WCE").upper()
                 wire_name = sig.get("wire", "unknown")
                 if sig.get("bound") is None:

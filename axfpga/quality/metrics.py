@@ -89,6 +89,8 @@ ERROR_METRICS = ("wce", "med", "mred", "er", "rmse")
 def decoded(fmt: NumberFormat, rows: Sequence[Mapping[str, int]], wire: str, skip: int, n: Optional[int] = None) -> np.ndarray:
     """Decoded float64 column rows[skip:n][wire] (object -> float64, so words wider than 63 bits work)."""
     sel = rows[skip:n] if n is not None else rows[skip:]
+    if getattr(fmt, "lanes", 1) > 1:       # lanes flattened: statistics run over lanes and samples
+        return np.array([x for r in sel for x in fmt.decode_lanes(int(r[wire]))], dtype=object).astype(np.float64)
     return np.array([fmt.decode(int(r[wire])) for r in sel], dtype=object).astype(np.float64)
 
 

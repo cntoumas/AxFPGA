@@ -131,7 +131,7 @@ class Acceptance:
         self.exact_res, self.tools, self.goal = exact_res, tools, goal
 
     def check(self, top_v: Path, label: str, variant: str, work: Path, key: str,
-              cone_v: Optional[Path] = None, info: Optional[Dict[str, Any]] = None) -> Attempt:
+              cone_v: Optional[Path] = None, info: Optional[Dict[str, Any]] = None, relaxed: bool = False) -> Attempt:
         """Savings, control integrity, quality constraints and the held-out stream, in that order."""
         a = Attempt(label, variant, Path(top_v), Path(work) / "approx_mapped.v", Path(work) / "approx_mapped.json",
                     cone_v, info=dict(info or {}))
@@ -145,6 +145,14 @@ class Acceptance:
         a.measured = self.tools.measure(a.top_v, key)
         fails = ([] if control else ["control outputs corrupted"]) + list(a.measured.violations)
         a.err_ok = not fails
+        if relaxed and control:          # quality and held-out violations are recorded, not rejected
+            over = list(a.measured.violations)
+            if self.tools.heldout is not None:
+                a.heldout, a.heldout_reason = self.tools.heldout(a.top_v, a.measured.outputs, key)
+                over += ["held-out stream: " + v for v in (a.heldout or {}).get("violations") or []]
+            a.info["over_bound"] = over
+            a.outcome = PASSED
+            return a
         if fails:
             a.measured.outputs = None
             return a.reject("quality" if control else "control", "; ".join(fails))

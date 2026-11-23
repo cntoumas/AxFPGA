@@ -84,6 +84,8 @@ def parse_cone_interface(cone_vlog: str | Path, meta_json: Optional[str | Path] 
             from axfpga.quality.formats import NumberFormat
             nf = NumberFormat.parse(meta_format).bind(outputs[relaxed_out]["width"])
             relaxed_format = {"kind": nf.kind, "width": nf.width, "frac": nf.frac}
+            if nf.lanes > 1:
+                relaxed_format["lanes"] = nf.lanes
         except ValueError:
             relaxed_format = None
 

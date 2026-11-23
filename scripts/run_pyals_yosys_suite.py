@@ -42,7 +42,7 @@ BEHAVIOURAL_MULT = {
     "Multiplier_15_0_1000.v": BENCH_DIR / "behavioural" / "Multiplier_15_0_1000_bhv.v",
     "Multiplier_31_0_3000.v": BENCH_DIR / "behavioural" / "Multiplier_31_0_3000_bhv.v",
 }
-GROUPS = ("axbench", "phase4")
+GROUPS = ("axbench", "phase4", "koios")      # "all" means axbench + phase4; koios runs only when asked
 BUILD_DIR = AXFPGA_ROOT / "build" / "pyals_yosys_run"
 REPORTS_DIR = AXFPGA_ROOT / "reports"
 INNER_JOBS = 3                 # concurrent candidate evaluations inside one benchmark (--inner-jobs)
@@ -345,15 +345,23 @@ def _annotations() -> Dict[str, Dict[str, Any]]:
     return _annotations_module().ANNOTATIONS
 
 
+def _koios_module() -> Any:
+    spec = importlib.util.spec_from_file_location("koios_specs", BENCH_DIR / "koios" / "specs.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def define_benchmark_suite() -> List[Dict[str, Any]]:
     """Every suite design (AxBench and Phase 4) with its quality attributes applied."""
-    suite = _raw_benchmark_suite()
-    ann = _annotations()
+    koios = _koios_module()
+    suite = _raw_benchmark_suite() + koios.suite()
+    ann = dict(_annotations(), **koios.ANNOTATIONS)
     for b in suite:
         b["quality_attrs"] = ann[b["id"]]
         b["bound"] = QualitySpec.parse(ann[b["id"]]["quality"], b["relax_wire"]).wce_bound
         b["search_dirs"] = [AXBENCH_PLUGIN_DIR, *b.pop("plugin_dirs", [])]
-        b["patches"] = RTL_PATCHES.get(b["id"], [])
+        b["patches"] = RTL_PATCHES.get(b["id"], b.get("patches", []))
     return suite
 
 
@@ -668,8 +676,7 @@ def select_suite(benchmarks: Optional[List[str]], group: str) -> List[Dict[str, 
     suite = define_benchmark_suite()
     if benchmarks:
         return [b for b in suite if b["id"] in benchmarks or b["top"] in benchmarks]
-    if group != "all":
-        suite = [b for b in suite if b["group"] == group]
+    suite = [b for b in suite if b["group"] == group] if group != "all" else [b for b in suite if b["group"] != "koios"]
     for b in suite:
         if b["id"] in EXCLUDED:
             logger.warning("Skipping %s: %s (run it with -b %s)", b["id"], EXCLUDED[b["id"]], b["id"])
@@ -691,11 +698,15 @@ def main():
     parser.add_argument("--inner-jobs", type=int, default=INNER_JOBS,
                         help="Concurrent candidate evaluations inside one benchmark (1 = serial); results are identical")
     parser.add_argument("--no-cache", action="store_true", help="Do not read or write the content-hash cache (build/.cache)")
+    parser.add_argument("--no-exact-fallback", action="store_true",
+                        help="No design within the limits: keep the least-violating design that saves (AXFPGA_NO_EXACT_FALLBACK)")
     parser.add_argument("--merge", action="store_true",
                         help="Only merge the per-benchmark result.json files of --build-dir into the reports of --out-dir")
     parser.add_argument("--mem-gb", type=float, default=None,
                         help="Memory budget for the scheduler in GB (default 70%% of RAM)")
     args = parser.parse_args()
+    if args.no_exact_fallback:
+        os.environ["AXFPGA_NO_EXACT_FALLBACK"] = "1"      # benchmark workers read RunConfig from the environment
 
     out_dir = Path(args.out_dir).resolve()
     build_root = Path(args.build_dir).resolve()

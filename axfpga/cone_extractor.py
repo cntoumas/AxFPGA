@@ -72,6 +72,7 @@ class ConeExtractor:
         top_module: Optional[str] = None,
         decompose_operators: bool = False,
         through_registers: bool = False,
+        fold_resets: bool = False,
     ):
         if isinstance(verilog_path, (list, tuple)):
             self.verilog_paths = [Path(p).resolve() for p in verilog_path]
@@ -82,6 +83,7 @@ class ConeExtractor:
         self.top_module_name = top_module
         self.decompose_operators = decompose_operators
         self.through_registers = through_registers      # also report the arithmetic behind internal registers (see below)
+        self.fold_resets = fold_resets      # opt_dff: reset/enable muxes into the flip-flops, so their D is the data net
         self.design = ys.Design()
 
     def elaborate(self) -> ys.Module:
@@ -109,7 +111,8 @@ class ConeExtractor:
                 logger.info("Preserving memory/lookup hierarchy for module: %s", mod_name.str())
 
         # Step 3: Flatten combinational/arithmetic logic (preserving protected memory modules)
-        post_cmd = f"setattr -set keep_hierarchy 1 t:*_lut t:*_rom t:*_ram t:*mem* t:*_table; flatten; opt_expr{decomp_cmd}; opt_clean"
+        fold = "; opt_dff" if self.fold_resets else ""
+        post_cmd = f"setattr -set keep_hierarchy 1 t:*_lut t:*_rom t:*_ram t:*mem* t:*_table; flatten; opt_expr{fold}{decomp_cmd}; opt_clean"
         logger.info("Executing Pyosys selective flattening: %s", post_cmd)
         ys.run_pass(post_cmd, self.design)
 
@@ -228,7 +231,7 @@ class ConeExtractor:
                         bound = float(bound_val)
                     except (ValueError, TypeError):
                         raise ValueError(f"axc_bound of '{wname.lstrip(chr(92))}' is not a number: {bound_val!r}")
-                elif "wce" not in str(raw_attrs.get("axc_quality", "")).lower():
+                elif "wce" not in str(raw_attrs.get("axc_quality", "")).lower() and "axc_internal" not in raw_attrs:
                     logger.warning("(* axc_relax *) wire '%s' has no axc_bound; a bound must be given "
                                    "(attribute or override) before approximation", wname.lstrip("\\"))
 
@@ -249,6 +252,8 @@ class ConeExtractor:
                     "bound": bound,
                     "lsb_width": lsb_w,
                 }
+                if "axc_internal" in raw_attrs or not (wire.port_output or wire.port_input):
+                    sig_meta["internal"] = True     # error measured on another relaxed wire
                 from axfpga.quality.attrs import has_phase2_attrs, parse_wire_attrs
                 if has_phase2_attrs(raw_attrs):
                     wq = parse_wire_attrs(raw_attrs, sig_meta["wire"], wire.width)
@@ -414,6 +419,9 @@ class ConeExtractor:
             dsu=dsu,
             relaxed_signals_meta=relaxed_signals_meta,
         )
+        merged = any(m.get("internal") for m in relaxed_signals_meta)
+        if merged and len(components) > 1:
+            components = [set(c_safe)]          # internal relaxed wires: one Cone holding every instance
         logger.info(
             "Partitioned %d safe cells into %d disjoint connected component(s)",
             len(c_safe), len(components)
@@ -468,11 +476,14 @@ class ConeExtractor:
                                     q_wire_names.append(b.wire.name.str().lstrip("\\"))
                     reg_desc = f"{clean_reg} ({', '.join(sorted(list(set(q_wire_names))))})" if q_wire_names else clean_reg
                     comp_feedback_regs.append(reg_desc)
-                    logger.warning(
+                    (logger.debug if merged else logger.warning)(
                         "[AxSYS:WARN] Sequential feedback loop detected on register '%s' with cone '%s'. DC bias error drift can accumulate over time.",
                         reg_desc, tag
                     )
 
+            if merged and comp_feedback_regs:
+                logger.info("Cone '%s': %d register(s) both read and fed by the merged Cone (pipelines and accumulators)",
+                            tag, len(comp_feedback_regs))
             has_fb = len(comp_feedback_regs) > 0
             if has_fb:
                 has_any_feedback = True
