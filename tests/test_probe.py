@@ -81,3 +81,20 @@ def test_cone_evaluator_uses_the_probe(tmp_path, monkeypatch):
     ev = ConeEvaluator(tmp_path / "cone.v", None, tmp_path / "ev", _Estimator(), {"wce": 0.0}, probe=_probe(tmp_path))
     rec = ev.evaluate(tmp_path / "lo.v")
     assert rec["errors"]["wce"] == 1 and not rec["feasible"]
+
+
+def test_cone_cost_in_design_context(tmp_path):
+    from axfpga.estimator import FpgaEstimator
+    # the design keeps only lo: the upper product bits are dead in context but cost LUTs on the isolated Cone
+    (tmp_path / "cone.v").write_text(CONE)
+    (tmp_path / "design.v").write_text(DESIGN.replace("assign p = {hi[7:4], lo};", "assign p = {4'b0, lo};") + CONE)
+    shell = write_probe_shell(tmp_path / "design.v", "top", "top_cone", tmp_path / "probe_shell.v")
+    kw = {"top": "top", "inputs": [("a", 4), ("b", 4)], "outputs": [("p", 8)], "clk": None, "rst": None,
+          "rst_active_low": False}
+    probe = DesignProbe(shell, kw, [{"a": a, "b": b} for a in range(16) for b in range(16)], NumberFormat("u", 8), "p", 0,
+                        tmp_path / "sim")
+    est = FpgaEstimator(family="xc7", device="xc7z010", nodsp=True)
+    blind = ConeEvaluator(tmp_path / "cone.v", None, tmp_path / "blind", est, {"wce": 0.0})
+    ev = ConeEvaluator(tmp_path / "cone.v", None, tmp_path / "ev", est, {"wce": 0.0}, probe=probe)
+    assert blind.cost_scope == "cone" and ev.cost_scope == "design"
+    assert ev.base["luts"] < blind.base["luts"]

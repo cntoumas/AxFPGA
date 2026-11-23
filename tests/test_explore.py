@@ -327,3 +327,16 @@ def test_nsga2_front_mixes_operators_and_is_seeded(tmp_path):
     assert any(len({v["op"] for v in r["genome"].values()}) >= 2 for r in front)                 # a point combining operators
     assert min(r["cost"] for r in front) <= 70 and min(r["depth"] for r in front) <= 3           # area and timing corners
     assert 0.0 < s1["hypervolume"] < 1.0 and s1["reference"] == [100.0, 10.0, 8.0]
+
+
+def test_island_nsga2_is_seeded_and_keeps_the_front(tmp_path):
+    def run(d, islands):
+        t = _JsonTech(MIXED)
+        return Exploration(t, _ThreeObjectives(), tmp_path / d, algorithm="NSGA2", budget_fe=600, jobs=4, seed=5,
+                           population=20, islands=islands).run()
+    s1, s2 = run("a", 3), run("b", 3)
+    assert s1["islands"] == 3
+    assert [r["objectives"] for r in s1["front"]] == [r["objectives"] for r in s2["front"]]       # same seed, same front
+    one = run("c", 1)
+    assert s1["hypervolume"] >= 0.9 * one["hypervolume"]
+    assert len(s1["front"]) >= 3

@@ -20,7 +20,8 @@ from axfpga.acceptance import cost
 from axfpga.activity_power import estimate_dynamic_power, run_vector_sim
 from axfpga.cone_interface import parse_cone_interface
 from axfpga.config import xilinx_cells_sim, yosys_cmd
-from axfpga.estimator import FpgaEstimator
+from axfpga.dsp_guard import dsp_used, same_function
+from axfpga.estimator import FALLBACKS, FpgaEstimator
 
 logger = logging.getLogger("axfpga.explore")
 
@@ -32,36 +33,50 @@ OBJECTIVES = ("cost", "power_mw", "depth")      # all minimized
 # candidates that instantiate Xilinx primitives need the Yosys simulation models to compile
 _XILINX_PRIM = re.compile(r"\b(LUT[1-6](?:_2)?|CARRY4|MUXF[78]|FDRE|FDSE|FDCE|FDPE|DSP48E1)\s*(#|\w+\s*\()")
 LOWER_METRICS = ("wce", "med", "mred", "er", "rmse")
-ERR_CAP = 4.0           # lut_wce: the search covers errors up to this multiple of each limit
+ERR_CAP = 4.0           # (metric, error) goals: the search covers errors up to this multiple of each limit
+CONTEXT_MAX_S = 30.0    # in-context costing only when the exact design synthesizes within this time
 
 
-def lut_wce_objectives(rec: Dict[str, Any], primary: str) -> Tuple[float, float, float]:
-    """(LUTs, primary error, 0) of a synthesized point."""
-    return float(rec["luts"]), float((rec.get("errors") or {}).get(primary, 0.0)), 0.0
+WCE_GOALS = {"lut_wce": "luts", "power_wce": "power_mw"}     # Pareto goals on (metric, primary error)
+
+
+def wce_objectives(rec: Dict[str, Any], metric: str, primary: str, base: Dict[str, Any]) -> Tuple[float, float, float]:
+    """(metric, primary error, 0) of a synthesized point; a missing power estimate counts as the exact design's."""
+    v = rec.get(metric)
+    if v is None:
+        v = base.get(metric)
+    return float(v), float((rec.get("errors") or {}).get(primary, 0.0)), 0.0
 
 
 class GoalMixin:
-    """Search mode of an evaluator: the default objectives, or (LUTs, error) with a widened error region."""
+    """Search mode of an evaluator: the default objectives, or (metric, error) with a widened error region."""
 
-    goal, primary = "area", "wce"
+    goal, primary, metric = "area", "wce", None
 
     def configure(self, goal: str, primary: str) -> None:
         self.goal, self.primary = goal, primary
-        if goal == "lut_wce":
+        self.metric = WCE_GOALS.get(goal)
+        if self.metric:
+            if self.base.get(self.metric) is None:
+                raise RuntimeError(f"goal {goal}: the exact design has no {self.metric} figure")
             self.search_limits = {k: v * ERR_CAP for k, v in self.limits.items()}
             cap = self.search_limits.get(primary) or float((1 << max(1, self.err_width)) - 1)
-            self.base_objectives = (float(self.base["luts"]), cap, 0.0)
+            self.base_objectives = (float(self.base[self.metric]), cap, 0.0)
         else:
             self.search_limits = dict(self.limits)
 
-    def lut_fitness(self, rec: Dict[str, Any]) -> float:
-        """Scalar for single-objective searches under lut_wce: LUTs within the real limits."""
-        if rec.get("feasible") and rec.get("luts") is not None:
+    def wce_objectives(self, rec: Dict[str, Any]) -> Tuple[float, float, float]:
+        return wce_objectives(rec, self.metric, self.primary, self.base)
+
+    def wce_fitness(self, rec: Dict[str, Any]) -> float:
+        """Scalar for single-objective searches under a (metric, error) goal: the metric within the real limits."""
+        ref = float(self.base[self.metric])
+        if rec.get("feasible") and rec.get("cost") is not None:
             msgs, viol = violations(rec["errors"] or {}, self.limits)
             if not msgs:
-                return float(rec["luts"])
-            return float(self.base["luts"]) * (2.0 + min(viol, 1e3))
-        return float(self.base["luts"]) * (2.0 + min(rec.get("violation", 1e6), 1e3) + ERR_CAP)
+                return self.wce_objectives(rec)[0]
+            return ref * (2.0 + min(viol, 1e3))
+        return ref * (2.0 + min(rec.get("violation", 1e6), 1e3) + ERR_CAP)
 
 
 def error_metrics(e: np.ndarray, a: np.ndarray, width: int) -> Dict[str, float]:
@@ -144,24 +159,36 @@ def remap(netlist: Path, estimator: FpgaEstimator, out_path: Path) -> Path:
     """Xilinx 7-series re-mapping of a Cone netlist; returns the input path when the pass fails."""
     out_path = Path(out_path)
     nodsp = bool(getattr(estimator, "nodsp", False))
-    ckey = cache.make_key("remap", [netlist], family=estimator.family, nodsp=nodsp)
+    ckey = cache.make_key("remap", [netlist], family=estimator.family, nodsp=nodsp, dsp_guard=2)
     hit = cache.load("remap", ckey)
     if hit is not None:
         if hit[0] == "ok" and cache.restore(hit[1], "remap.v", out_path):
             return out_path
         if hit[0] == "unchanged":
             return Path(netlist)
-    cmd = (f"read_verilog -sv {netlist}; hierarchy -check -auto-top; opt_clean -purge; "
-           f"opt -mux_undef -mux_bool -undriven -fine; "
-           f"synth_xilinx -family {estimator.family} -noiopad {'-nodsp ' if nodsp else ''}-run begin:check; "
-           f"opt_clean -purge; write_verilog -noattr {out_path}")
-    res = subprocess.run(yosys_cmd() + ["-q", "-p", cmd], capture_output=True, text=True)
-    if res.returncode == 0 and out_path.exists():
-        cache.save("remap", ckey, "ok", {"remap.v": out_path})
-        return out_path
-    if res.returncode != 0:
+
+    def run(prefix: str = "", no_dsp: bool = False) -> bool:
+        cmd = (f"{prefix}read_verilog -sv {netlist}; hierarchy -check -auto-top; opt_clean -purge; "
+               f"opt -mux_undef -mux_bool -undriven -fine; "
+               f"synth_xilinx -family {estimator.family} -noiopad {'-nodsp ' if nodsp or no_dsp else ''}-run begin:check; "
+               f"opt_clean -purge; write_verilog -noattr {out_path}")
+        return subprocess.run(yosys_cmd() + ["-q", "-p", cmd], capture_output=True, text=True).returncode == 0 and out_path.exists()
+
+    if not run():
         cache.save("remap", ckey, "unchanged")
-    return Path(netlist)
+        return Path(netlist)
+    text = out_path.read_text(errors="ignore")
+    if not nodsp and dsp_used(text):
+        top = re.search(r"\bmodule\s+(\S+?)\s*\(", text).group(1)
+        guard = out_path.parent / f"{out_path.stem}_guard"
+        if same_function(Path(netlist), out_path, top, guard) is False:
+            logger.info("%s: the DSP mapping of the re-mapping changes the function; narrower DSP use", top)
+            if not any(run(prefix, flag) and same_function(Path(netlist), out_path, top, guard) is not False
+                       for _, prefix, flag in FALLBACKS):
+                cache.save("remap", ckey, "unchanged")
+                return Path(netlist)
+    cache.save("remap", ckey, "ok", {"remap.v": out_path})
+    return out_path
 
 
 class ConeEvaluator(GoalMixin):
@@ -169,7 +196,8 @@ class ConeEvaluator(GoalMixin):
 
     def __init__(self, cone_v: Path, meta_json: Optional[Path], work_dir: Path, estimator: FpgaEstimator,
                  limits: Dict[str, float], samples: int = SAMPLES, seed: int = SEED,
-                 exhaustive_bits: int = EXHAUSTIVE_BITS, exact_v: Optional[Path] = None, probe: Optional[Any] = None):
+                 exhaustive_bits: int = EXHAUSTIVE_BITS, exact_v: Optional[Path] = None, probe: Optional[Any] = None,
+                 design_power_vectors: Optional[List[Dict[str, int]]] = None):
         self.work = Path(work_dir)
         self.work.mkdir(parents=True, exist_ok=True)
         self.iface = parse_cone_interface(cone_v, meta_json)
@@ -202,7 +230,22 @@ class ConeEvaluator(GoalMixin):
         rnd = random.Random(seed + 1)
         self.power_vectors = [{self._port(n): rnd.getrandbits(w) for n, w in self.inputs} for _ in range(POWER_VECTORS)]
         self.power_failures = 0
-        self.base = self._cost(self.exact_v, "exact")
+        self.design_power_vectors = design_power_vectors
+        # cost in context: the Cone synthesized inside the design (probe shell), so DSP absorption and
+        # cross-boundary optimization count; the isolated Cone when no shell exists or the design is too slow
+        self.context = probe if probe is not None and getattr(probe, "shell_v", None) else None
+        if self.context is not None:
+            try:
+                self.base = self._cost(self.exact_v, "exact")
+                if self.base.get("synth_s", 0.0) > CONTEXT_MAX_S:
+                    logger.info("design synthesis takes %.0f s: Cone cost measured on the isolated Cone", self.base["synth_s"])
+                    self.context = None
+            except Exception as exc:
+                logger.warning("cost in design context unavailable (%s): Cone cost measured on the isolated Cone", str(exc)[:200])
+                self.context = None
+        if self.context is None:
+            self.base = self._cost(self.exact_v, "exact")
+        self.cost_scope = "design" if self.context is not None else "cone"
         self.base_cost = self.base["cost"]
         self.base_objectives = self.objectives(self.base)
         # with a probe the error is measured on the relaxed wire of the design, else on the Cone output
@@ -224,17 +267,26 @@ class ConeEvaluator(GoalMixin):
         mdir.mkdir(exist_ok=True)
         uid = hashlib.sha1(f"{tag}{cand_v}{time.time_ns()}{threading.get_ident()}".encode()).hexdigest()[:12]
         map_v, map_j = mdir / f"{uid}.v", mdir / f"{uid}.json"
+        ctx = self.context
         try:
-            c = self.estimator.evaluate_netlist(Path(cand_v), top_module=self.top, out_mapped_vlog=map_v,
-                                                out_mapped_json=map_j)
+            if ctx is not None:
+                src, top = mdir / f"{uid}_ctx.v", ctx.sim_kw["top"]
+                src.write_text(ctx.shell_v.read_text(errors="ignore") + "\n" + Path(cand_v).read_text(errors="ignore"))
+            else:
+                src, top = Path(cand_v), self.top
+            # unchecked mapping for speed: every point that reaches the report is synthesized again with the check
+            c = self.estimator.evaluate_netlist(src, top_module=top, out_mapped_vlog=map_v, out_mapped_json=map_j, verify=False)
             rec = {"lcs": c["estimated_lcs"], "luts": c["total_luts"], "dsps": c["dsps"], "carry4": c["carry4"],
                    "ffs": c.get("ffs", 0), "cost": cost(c), "depth": int(c.get("logic_levels") or 0),
-                   "power_mw": None}
+                   "power_mw": None, "synth_s": float(c.get("synth_time_sec") or 0.0)}
             try:
-                outs = [(self._port(n), i["width"]) for n, i in self.iface["outputs"].items()]
-                ps = run_vector_sim([map_v], top=self.top, inputs=[(self._port(n), w) for n, w in self.inputs],
-                                    outputs=outs, vectors=self.power_vectors, work_dir=mdir, vcd=True, tag=f"p{uid}")
-                rec["power_mw"] = estimate_dynamic_power(map_j, self.top, ps["vcd"], ps["cycles"])["dynamic_power_mw"]
+                if ctx is not None:
+                    kw = dict(ctx.sim_kw, vectors=self.design_power_vectors or ctx.vectors[:POWER_VECTORS])
+                else:
+                    kw = dict(top=self.top, inputs=[(self._port(n), w) for n, w in self.inputs], vectors=self.power_vectors,
+                              outputs=[(self._port(n), i["width"]) for n, i in self.iface["outputs"].items()])
+                ps = run_vector_sim([map_v], work_dir=mdir, vcd=True, tag=f"p{uid}", **kw)
+                rec["power_mw"] = estimate_dynamic_power(map_j, top, ps["vcd"], ps["cycles"])["dynamic_power_mw"]
             except Exception as exc:
                 with self._lock:
                     self.power_failures += 1
@@ -247,8 +299,8 @@ class ConeEvaluator(GoalMixin):
 
     def objectives(self, rec: Dict[str, Any]) -> Tuple[float, float, float]:
         """(cost, power, depth) of a synthesized point; a missing power estimate counts as the exact Cone's."""
-        if self.goal == "lut_wce":
-            return lut_wce_objectives(rec, self.primary)
+        if self.metric:
+            return self.wce_objectives(rec)
         base = getattr(self, "base", rec)
         power = rec.get("power_mw")
         if power is None:
@@ -387,8 +439,8 @@ endmodule
 
     def fitness(self, rec: Dict[str, Any]) -> float:
         """Scalar for single-objective baselines: mean of the objectives relative to the exact Cone, in cost units."""
-        if self.goal == "lut_wce":
-            return self.lut_fitness(rec)
+        if self.metric:
+            return self.wce_fitness(rec)
         if rec.get("feasible") and rec.get("cost") is not None:
             rel = [o / b if b > 0 else 1.0 for o, b in zip(self.objectives(rec), self.base_objectives)]
             return float(self.base_cost) * sum(rel) / len(rel)

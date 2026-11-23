@@ -24,7 +24,7 @@ from axfpga.acceptance import ACCEPTED, PASSED, Acceptance, Attempt, Measurement
 from axfpga.config import RunConfig, yosys_cmd
 from axfpga.estimator import FpgaEstimator
 from axfpga.explore.design import DesignEvaluator
-from axfpga.explore.evaluate import LOWER_METRICS, ConeEvaluator, error_metrics, remap
+from axfpga.explore.evaluate import LOWER_METRICS, WCE_GOALS, ConeEvaluator, error_metrics, remap
 from axfpga.explore.probe import SHELL_FILE, DesignProbe, write_probe_shell
 from axfpga.explore.search import pareto
 from axfpga.explore.stage import GOAL_ORDER, explore, explore_cone, goal_key
@@ -445,6 +445,21 @@ def _prepare(spec: DesignSpec, estimator: FpgaEstimator, cfg: RunConfig, work_di
                     exact_sim=exact_sim)
 
 
+def _power_vectors(d: Prepared) -> List[Dict[str, int]]:
+    """The report's power stimulus: the application stream capped at POWER_CYCLES cycles."""
+    return power_cap(d.evaluator.power_vectors(d.spec.id, d.vectors), POWER_CYCLES)
+
+
+def _power_of(d: Prepared, map_v: Path, map_j: Path, tag: str, work_dir: Path,
+              pvecs: Optional[List[Dict[str, int]]] = None) -> Dict[str, Any]:
+    """Activity-based dynamic power of a mapped design on the power stimulus."""
+    ps = run_vector_sim([map_v], vectors=pvecs or _power_vectors(d), tag=tag, **dict(d.sim_kw, work_dir=work_dir, vcd=True))
+    try:
+        return estimate_dynamic_power(map_j, d.top, ps["vcd"], ps["cycles"], F_CLK_MHZ)
+    finally:
+        Path(ps["vcd"]).unlink(missing_ok=True)
+
+
 def _tools(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig) -> Tools:
     """The synthesis, simulation and proof steps of the acceptance gates for one prepared design."""
     wire, ev = d.bench["relax_wire"], d.evaluator
@@ -452,8 +467,9 @@ def _tools(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig) -> Tools:
     wce_metric = str(d.bench["metric"]).upper() == "WCE"
 
     def synth(top_v: Path, map_v: Path, map_j: Path) -> Dict[str, Any]:
+        # no wider DSP use than the exact design got, so a saving never comes from the DSP setting alone
         return estimator.evaluate_netlist(top_v, top_module=d.top, work_dir=d.work, out_mapped_vlog=map_v,
-                                          out_mapped_json=map_j)
+                                          out_mapped_json=map_j, dsp_level=d.exact_res.get("dsp_packing", "full"))
 
     def control_ok(top_v: Path) -> bool:
         res = MiterVerifier(exact_vlog=d.exact_top_v, approx_vlog=top_v, meta_json=d.cone_meta, num_cycles=1000,
@@ -485,7 +501,17 @@ def _tools(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig) -> Tools:
         return _formal_checks(d.exact_top_v, top_v, d.exact_cone, cone_a, d.cone_meta, d.top, check_wce=wce_metric,
                               timeout=cfg.formal_timeout_s)
 
-    return Tools(synth=synth, control_ok=control_ok, measure=measure, heldout=heldout, prove=prove if cfg.prove else None)
+    pvecs = _power_vectors(d) if cfg.goal == "power_wce" else None
+
+    def power(map_v: Path, map_j: Path, tag: str) -> Optional[float]:
+        try:
+            return _power_of(d, map_v, map_j, f"gate_pwr_{tag}", d.work / "power", pvecs)["dynamic_power_mw"]
+        except Exception as exc:
+            logger.warning("power of %s unavailable: %s", tag, str(exc)[:200])
+            return None
+
+    return Tools(synth=synth, control_ok=control_ok, measure=measure, heldout=heldout, prove=prove if cfg.prove else None,
+                 power=power)
 
 
 def run_design(spec: Union[DesignSpec, Dict[str, Any]], estimator: FpgaEstimator, config: Optional[RunConfig] = None, *,
@@ -499,7 +525,13 @@ def run_design(spec: Union[DesignSpec, Dict[str, Any]], estimator: FpgaEstimator
     acc = Acceptance(d.exact_res, _tools(d, estimator, cfg), cfg.goal)
     attempts: List[Attempt] = []
     cone_est = cone_estimator or FpgaEstimator(family="xc7", device=FPGA_DEVICE, nodsp=getattr(estimator, "nodsp", False))
-    accepted, fallback_reason, exploration = _explore_stage(d, cfg, acc, estimator, cone_est, attempts)
+    exact_power = acc.tools.power(d.exact_map_v, d.exact_map_j, "exact") if cfg.goal == "power_wce" else 0.0
+    if exact_power is None:
+        accepted, fallback_reason, exploration = None, "the power of the exact design could not be estimated", None
+    else:
+        if cfg.goal == "power_wce":
+            acc.exact_res = dict(d.exact_res, power_mw=exact_power)
+        accepted, fallback_reason, exploration = _explore_stage(d, cfg, acc, estimator, cone_est, attempts)
     return _report(d, estimator, cfg, accepted, fallback_reason, exploration, attempts)
 
 
@@ -549,13 +581,11 @@ def _report(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig, accepted: Opt
         logger.warning("full error metrics unavailable: %s", exc)
 
     logger.info("[Report] activity-based dynamic power @ %.0f MHz", F_CLK_MHZ)
-    pvecs = power_cap(ev.power_vectors(d.spec.id, d.vectors), POWER_CYCLES)
+    pvecs = _power_vectors(d)
     pwr_dir = work / "power"
-    pk = dict(d.sim_kw, work_dir=pwr_dir, vcd=True)
 
     def power_of(map_v: Path, map_j: Path, tag: str) -> Dict[str, Any]:
-        ps = run_vector_sim([map_v], vectors=pvecs, tag=tag, **pk)
-        return estimate_dynamic_power(map_j, d.top, ps["vcd"], ps["cycles"], F_CLK_MHZ)
+        return _power_of(d, map_v, map_j, tag, pwr_dir, pvecs)
 
     with ThreadPoolExecutor(max_workers=2 if cfg.jobs > 1 else 1) as pp:
         f_e = pp.submit(power_of, d.exact_map_v, d.exact_map_j, "pwr_exact")
@@ -640,6 +670,8 @@ def _whole_design_key(a: Attempt, goal: str) -> Tuple[Any, ...]:
     depth = a.res.get("logic_levels", 0)
     if goal == "lut_wce":
         return (a.res["total_luts"], a.measured.errs["wce"], a.candidate)
+    if goal == "power_wce":
+        return (a.res["power_mw"], a.measured.errs["wce"], a.candidate)
     return ((depth, a.cost) if goal == "timing" else (a.cost, depth)) + (a.measured.errs["wce"], a.candidate)
 
 
@@ -685,7 +717,7 @@ def _archive(summary: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 def _spread(front: List[Dict[str, Any]], n: int, primary: str) -> List[Dict[str, Any]]:
     """Up to n front points evenly spaced along the error axis, both ends included."""
-    pts = sorted(front, key=lambda r: ((r.get("errors") or {}).get(primary, 0.0), r["luts"]))
+    pts = sorted(front, key=lambda r: ((r.get("errors") or {}).get(primary, 0.0), r["objectives"][0]))
     if len(pts) <= n:
         return pts
     idx = sorted({round(i * (len(pts) - 1) / (n - 1)) for i in range(n)}) if n > 1 else [0]
@@ -694,17 +726,18 @@ def _spread(front: List[Dict[str, Any]], n: int, primary: str) -> List[Dict[str,
 
 def _design_front(d: Prepared, fronts: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]], cfg: RunConfig,
                   acc: Acceptance, cone_estimator: FpgaEstimator, primary: str) -> List[Dict[str, Any]]:
-    """Front points of each search synthesized as full designs: LUTs and errors after Yosys, no gates or proofs."""
+    """Front points of each search synthesized as full designs: LUTs (and power) and errors after Yosys, no gates or proofs."""
     picks = []
     for s, rows in fronts:
-        front = [p[-1] for p in pareto([(r["luts"], (r.get("errors") or {}).get(primary, 0.0), r) for r in rows])]
+        front = [p[-1] for p in pareto([(r["objectives"][0], (r.get("errors") or {}).get(primary, 0.0), r) for r in rows])]
         picks += [(s, r) for r in _spread(front, cfg.front_points, primary)]
     out_bits = dict(d.ports["outputs"]).get(d.bench["relax_wire"])
 
     def one(job: Tuple[int, Tuple[Dict[str, Any], Dict[str, Any]]]) -> Dict[str, Any]:
         i, (s, row) = job
         rec: Dict[str, Any] = {"technique": row.get("technique") or s["technique"], "describe": row["describe"][:200],
-                               "cone_luts": row["luts"], "cone_error": (row.get("errors") or {}).get(primary)}
+                               "cone_luts": row["luts"], "cone_error": (row.get("errors") or {}).get(primary),
+                               "search_metric": row["objectives"][0]}
         vdir = d.work / "design_front" / f"p{i}"
         vdir.mkdir(parents=True, exist_ok=True)
         try:
@@ -721,6 +754,9 @@ def _design_front(d: Prepared, fronts: List[Tuple[Dict[str, Any], List[Dict[str,
                        wce=m.errs["wce"], med=m.errs["med"], mred_pct=m.errs["mred"] * 100.0,
                        wce_pct=round(100.0 * m.errs["wce"] / ((1 << out_bits) - 1), 6) if out_bits else None,
                        app_value=m.app["value"], meets_limits=not m.violations, violations=m.violations[:3])
+            if cfg.goal == "power_wce":
+                pw = acc.tools.power(vdir / "approx_mapped.v", vdir / "approx_mapped.json", f"front_{i}")
+                rec.update(power_mw=pw, saved_power_pct=None if pw is None else _pct_saved(acc.exact_res["power_mw"], pw))
         except Exception as exc:
             rec["error"] = str(exc)[:200]
         for f in vdir.glob("*.v"):
@@ -744,7 +780,7 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
     info: Dict[str, Any] = {"algorithm": cfg.algorithm, "goal": cfg.goal, "primary_metric": primary, "limits": limits,
                             "techniques": [], "winner": None, "base_cost": cost(d.exact_res)}
     pools: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []      # (summary, points in walk order)
-    fronts: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []     # lut_wce: (summary, points up to the error cap)
+    fronts: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []     # *_wce goals: (summary, points up to the error cap)
 
     probe: Optional[DesignProbe] = None
     if d.has_cone:
@@ -753,13 +789,15 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
                 probe = _design_probe(d, ex_dir / "main" / "probe")
             except Exception as exc:
                 logger.warning("design probe unavailable (%s): the search measures the error on the Cone output", exc)
-            cev = ConeEvaluator(d.cone_v, d.cone_meta, ex_dir / "main" / "cone", cone_estimator, limits, probe=probe)
+            cev = ConeEvaluator(d.cone_v, d.cone_meta, ex_dir / "main" / "cone", cone_estimator, limits, probe=probe,
+                                design_power_vectors=_power_vectors(d) if cfg.goal == "power_wce" else None)
             cev.configure(cfg.goal, primary)
             summary, rows = explore_cone(cev, d.cone_v, d.cone_meta, ex_dir / "main", cfg, float(bench["bound"]), primary)
             if summary is not None:
                 summary["error_measure"] = probe.describe if probe is not None else "Cone output, random vectors"
-                if cfg.goal == "lut_wce":
-                    better = [r for r in rows if r.get("objectives") is not None and r["luts"] < cev.base["luts"]]
+                summary["cost_scope"] = cev.cost_scope
+                if cfg.goal in WCE_GOALS:
+                    better = [r for r in rows if r.get("objectives") is not None and r["objectives"][0] < cev.base_objectives[0]]
                     fronts.append((summary, better))
                     better = [r for r in better if _within(r, limits)]
                 else:
@@ -778,7 +816,8 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
         try:
             dev = DesignEvaluator(d.exact_top_v, d.top, ex_dir / "main" / "design", estimator, limits, dict(d.sim_kw),
                                   d.evaluator.fmt, bench["relax_wire"], d.skip,
-                                  lambda src, out: _normalize_rtl(src, d.top, out), d.exact_res, vectors=d.vectors)
+                                  lambda src, out: _normalize_rtl(src, d.top, out), acc.exact_res, vectors=d.vectors,
+                                  power_vectors=_power_vectors(d) if cfg.goal == "power_wce" else None)
             dev.configure(cfg.goal, primary)
             info["design_stimulus"] = dev.stimulus
             techs: List[Any] = []
@@ -791,8 +830,8 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
             design_cfg = dataclasses.replace(cfg, algorithm="OriginalTS" if cfg.algorithm == "NSGA2" else cfg.algorithm,
                                              budget_fe=min(cfg.budget_fe, DESIGN_BUDGET_FE))
             for s in explore(techs, {"design": dev}, ex_dir / "main", design_cfg, primary):
-                if cfg.goal == "lut_wce":
-                    rows = [r for r in _archive(s) if r.get("objectives") is not None and r["luts"] < dev.base["luts"]]
+                if cfg.goal in WCE_GOALS:
+                    rows = [r for r in _archive(s) if r.get("objectives") is not None and r["objectives"][0] < dev.base_objectives[0]]
                     fronts.append((s, rows))
                     pools.append((s, sorted((r for r in rows if _within(r, limits)), key=lambda r: goal_key(r, cfg.goal, primary))))
                 else:
@@ -840,6 +879,7 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
         s["synthesized"] = None if a is None else {
             "candidate": a.candidate, "lcs": a.res["estimated_lcs"], "luts": a.res["total_luts"], "ffs": a.res["ffs"],
             "dsps": a.res["dsps"], "carry4": a.res["carry4"], "cost": a.cost, "depth": a.res.get("logic_levels"),
+            "power_mw": a.res.get("power_mw"),
             "wce": a.measured.errs["wce"], "med": a.measured.errs["med"], "mred_pct": a.measured.errs["mred"] * 100.0,
             "app_value": a.measured.app["value"]}
         s["check"] = {"tries": w["tries"], "passed": w["passed"], "reasons": w["reasons"][:5], "candidates": len(rows)}

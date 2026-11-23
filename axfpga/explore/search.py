@@ -27,6 +27,8 @@ POPULATION = 40                      # NSGA-II population
 EARLY_STOP = 30
 POP_SIZE = 12                        # population / neighbourhood of the mealpy baselines
 STALE_GENERATIONS = 5                # NSGA-II stops after this many generations without a new point
+MIGRATE_EVERY = 3                    # island NSGA-II: generations between migrations
+MIGRANTS = 4                         # front points each island sends to the next one
 SWEEP_LIMIT = 96
 WATCHDOG_GRACE_S = 120
 PMOTS_WALKERS = 4                    # cooperating tabu walkers sharing one Pareto archive
@@ -138,11 +140,12 @@ class Exploration:
     def __init__(self, tech: Technique, evaluator: Any, work_dir: Path, algorithm: str = DEFAULT_ALGORITHM,
                  budget_fe: int = BUDGET_FE, budget_s: float = BUDGET_S, seed: int = 1, jobs: int = 4,
                  primary: str = "wce", sweep: bool = True, warm: Optional[List[Dict[str, Any]]] = None,
-                 population: int = POPULATION):
+                 population: int = POPULATION, islands: int = 1):
         self.tech, self.ev, self.work = tech, evaluator, Path(work_dir)
         self.work.mkdir(parents=True, exist_ok=True)
         self.algorithm, self.budget_fe, self.budget_s, self.seed, self.jobs = algorithm, budget_fe, budget_s, seed, jobs
         self.population = max(4, min(int(population), max(4, budget_fe // 3)))
+        self.islands = max(1, int(islands))
         self.history: List[float] = []
         self.primary, self.do_sweep, self.warm = primary, sweep, warm or []
         self.archive: List[Dict[str, Any]] = []
@@ -240,14 +243,17 @@ class Exploration:
         return self.calls >= self.budget_fe or (time.time() - self.t0) > self.budget_s
 
     def _parallel(self, genomes: List[Dict[str, Any]], phase: str) -> List[Dict[str, Any]]:
-        out = []
         if self.jobs > 1 and len(genomes) > 1:
+            first: Dict[str, Dict[str, Any]] = {}          # a genome twice in one batch is evaluated once
+            for g in genomes:
+                first.setdefault(genome_key(g), g)
             with ThreadPoolExecutor(max_workers=self.jobs) as pool:
-                futs = [pool.submit(self.evaluate, g, phase) for g in genomes]
-                out = [f.result() for f in futs]
-        else:
-            out = [self.evaluate(g, phase) for g in genomes]
-        return out
+                futs = {k: pool.submit(self.evaluate, g, phase) for k, g in first.items()}
+                done = {k: f.result() for k, f in futs.items()}
+            with self._lock:
+                self.calls += len(genomes) - len(first)
+            return [done[genome_key(g)] for g in genomes]
+        return [self.evaluate(g, phase) for g in genomes]
 
     # -------------------------------------------------------------- strategies
     def _exhaustive(self) -> None:
@@ -346,34 +352,62 @@ class Exploration:
             return x
 
         pop_size = self.population
-        rnd = random.Random(self.seed)
-        seeds, seen = [], set()
-        for g in [{}] + list(self.warm[: pop_size // 2]) + [self._sparse(rnd) for _ in range(8 * pop_size)]:
-            key = genome_key(g)
-            if key not in seen and len(seeds) < pop_size:
-                seen.add(key)
-                seeds.append(g)
+        problem = Problem(vars=variables, n_obj=len(self._reference()), n_ieq_constr=1)
         worst = [2.0 * r if r > 0 else 1.0 for r in self._reference()]
-        problem = Problem(vars=variables, n_obj=len(worst), n_ieq_constr=1)
         dedup = MixedVariableDuplicateElimination()
-        algorithm = MixedVariableGA(
-            pop_size=pop_size, n_offsprings=pop_size, sampling=Population.new("X", [encode(g) for g in seeds]),
-            mating=MixedVariableMating(selection=TournamentSelection(func_comp=binary_tournament),
-                                       eliminate_duplicates=dedup),
-            survival=RankAndCrowding(), eliminate_duplicates=dedup, advance_after_initial_infill=True)
-        algorithm.tournament_type = "comp_by_dom_and_crowding"      # what NSGA2 sets for its binary tournament
-        algorithm.setup(problem, termination=NoTermination(), seed=self.seed, verbose=False)
-        stale = 0
+        algos = []
+        # islands: populations with their own seeds; island 0 starts from the exact design and the warm points
+        for i in range(self.islands):
+            rnd = random.Random(self.seed + 1000 * i)
+            start = ([{}] + list(self.warm[: pop_size // 2])) if i == 0 else []
+            seeds, seen = [], set()
+            for g in start + [self._sparse(rnd) for _ in range(8 * pop_size)]:
+                key = genome_key(g)
+                if key not in seen and len(seeds) < pop_size:
+                    seen.add(key)
+                    seeds.append(g)
+            algorithm = MixedVariableGA(
+                pop_size=pop_size, n_offsprings=pop_size, sampling=Population.new("X", [encode(g) for g in seeds]),
+                mating=MixedVariableMating(selection=TournamentSelection(func_comp=binary_tournament),
+                                           eliminate_duplicates=dedup),
+                survival=RankAndCrowding(), eliminate_duplicates=dedup, advance_after_initial_infill=True)
+            algorithm.tournament_type = "comp_by_dom_and_crowding"      # what NSGA2 sets for its binary tournament
+            algorithm.setup(problem, termination=NoTermination(), seed=self.seed + 1000 * i, verbose=False)
+            algos.append(algorithm)
+        mig_rnd = random.Random(self.seed)
+
+        def migrants(src: Any, dst: Any) -> Optional[Any]:
+            """Up to MIGRANTS non-dominated points of island src that island dst does not hold."""
+            have = {genome_key(decode(x)) for x in dst.pop.get("X")}
+            pts = [ind for ind in (src.opt if src.opt is not None else []) if genome_key(decode(ind.X)) not in have]
+            if not pts:
+                return None
+            pick = mig_rnd.sample(pts, min(MIGRANTS, len(pts)))
+            mp = Population.new("X", [ind.X for ind in pick])
+            Evaluator().eval(StaticProblem(problem, F=np.array([ind.F for ind in pick]),
+                                           G=np.array([ind.G for ind in pick])), mp)
+            return mp
+
+        stale, gen = 0, 0
         while not self._out_of_budget() and stale < STALE_GENERATIONS:
-            pop = algorithm.ask()
-            if pop is None or len(pop) == 0:
+            pops = [a.ask() for a in algos]
+            if all(p is None or len(p) == 0 for p in pops):
                 break
             before = len(self.archive)
-            rows = self._parallel([decode(x) for x in pop.get("X")], "search")
-            F = np.array([r["objectives"] if r["objectives"] is not None else worst for r in rows], dtype=float)
-            G = np.array([[0.0 if r["objectives"] is not None else max(float(r["violation"] or 0.0), 1e-9)] for r in rows])
-            Evaluator().eval(StaticProblem(problem, F=F, G=G), pop)
-            algorithm.tell(infills=pop)
+            # every island's offspring in one parallel batch
+            rows = self._parallel([decode(x) for p in pops if p is not None for x in p.get("X")], "search")
+            gen += 1
+            migrate = self.islands > 1 and gen % MIGRATE_EVERY == 0
+            arrivals = [migrants(algos[i - 1], algos[i]) if migrate else None for i in range(self.islands)]
+            k = 0
+            for algorithm, pop, extra in zip(algos, pops, arrivals):
+                if pop is None or len(pop) == 0:
+                    continue
+                part, k = rows[k:k + len(pop)], k + len(pop)
+                F = np.array([r["objectives"] if r["objectives"] is not None else worst for r in part], dtype=float)
+                G = np.array([[0.0 if r["objectives"] is not None else max(float(r["violation"] or 0.0), 1e-9)] for r in part])
+                Evaluator().eval(StaticProblem(problem, F=F, G=G), pop)
+                algorithm.tell(infills=pop if extra is None else Population.merge(pop, extra))
             stale = stale + 1 if len(self.archive) == before else 0
             feas = [r["fitness"] for r in self.archive if r["objectives"] is not None]
             self.history.append(min(feas) if feas else float("inf"))
@@ -653,7 +687,7 @@ class Exploration:
             else:
                 if not self.warm:
                     feas = sorted((r for r in self.archive if r["feasible"] and r["cost"] is not None),
-                                  key=lambda r: r["fitness"])
+                                  key=lambda r: (r["fitness"], genome_key(r["genome"])))      # not thread order
                     self.warm = [r["genome"] for r in feas[:max(POP_SIZE, self.population) // 2]]
                 if self.algorithm == "NSGA2":
                     self._nsga2()
@@ -666,7 +700,7 @@ class Exploration:
 
     # -------------------------------------------------------------- results
     def feasible(self) -> List[Dict[str, Any]]:
-        if getattr(self.ev, "goal", "area") == "lut_wce":       # LUTs within the real limits first
+        if getattr(self.ev, "metric", None):       # the goal metric within the real limits first
             return sorted((r for r in self.archive if r["feasible"] and r["cost"] is not None),
                           key=lambda r: (r["fitness"], (r["errors"] or {}).get(self.primary, 0), r["n"]))
         return sorted((r for r in self.archive if r["feasible"] and r["cost"] is not None),
@@ -761,7 +795,7 @@ class Exploration:
         return {
             "technique": self.tech.name, "description": self.tech.description, "level": self.tech.level,
             "strategy": strategy, "algorithm": self.algorithm if strategy == self.algorithm else strategy,
-            "seed": self.seed, "stalled": self.stalled, "space_size": size if size < 10 ** 15 else float(size), "dims": self.tech.dims(),
+            "seed": self.seed, "islands": self.islands, "stalled": self.stalled, "space_size": size if size < 10 ** 15 else float(size), "dims": self.tech.dims(),
             "evaluations": len(self.archive), "calls": self.calls, "time_s": round(elapsed, 1),
             "base_cost": self.ev.base_cost, "best": slim(best),
             "feasible_points": len(feas), "front": [slim(r) for r in front], "hypervolume": round(hv, 5),

@@ -50,7 +50,7 @@ def vivado_bin() -> str:
     return os.environ.get("AXFPGA_VIVADO", "vivado")
 
 
-GOALS = ("area", "power", "timing", "lut_wce")      # lut_wce: Pareto search on (LUTs, primary error)
+GOALS = ("area", "power", "timing", "lut_wce", "power_wce")   # *_wce: Pareto search on (LUTs or power, primary error)
 
 
 @dataclass(frozen=True)
@@ -61,6 +61,7 @@ class RunConfig:
     budget_fe: int = 1000                     # evaluations of the joint search
     budget_s: float = 1800.0                  # seconds of the joint search
     population: int = 40
+    islands: int = 1                          # NSGA-II populations searched side by side, exchanging front points
     lut_budget_fe: int = 200                  # evaluations of the LUT refinement, shared by the refined points
     lut_points: int = 8                       # front points that are refined
     seed: int = 1
@@ -85,7 +86,8 @@ class RunConfig:
         for name, var, conv in (("goal", "AXFPGA_GOAL", str), ("algorithm", "AXFPGA_ALGORITHM", str),
                                 ("budget_fe", "AXFPGA_BUDGET_FE", int), ("budget_s", "AXFPGA_BUDGET_S", float),
                                 ("seed", "AXFPGA_SEED", int), ("jobs", "AXFPGA_JOBS", int),
-                                ("population", "AXFPGA_POPULATION", int), ("lut_budget_fe", "AXFPGA_LUT_BUDGET_FE", int),
+                                ("population", "AXFPGA_POPULATION", int), ("islands", "AXFPGA_ISLANDS", int),
+                                ("lut_budget_fe", "AXFPGA_LUT_BUDGET_FE", int), ("lut_points", "AXFPGA_LUT_POINTS", int),
                                 ("tries", "AXFPGA_TRIES", int), ("front_points", "AXFPGA_FRONT_POINTS", int)):
             if env.get(var, "").strip():
                 kw[name] = conv(env[var].strip())

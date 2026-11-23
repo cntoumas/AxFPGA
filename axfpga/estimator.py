@@ -6,13 +6,18 @@ import json
 import logging
 import re
 import subprocess
+import tempfile
 from axfpga import cache
 from axfpga.config import yosys_cmd
+from axfpga.dsp_guard import MULTONLY, dsp_used, same_function
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 logger = logging.getLogger("fpga_estimator")
+# DSP use, widest first: (name, script prefix, -nodsp); a mapping that does not match its source moves down
+LEVELS = (("full", "", False), ("multonly", MULTONLY, False), ("nodsp", "", True))
+FALLBACKS = LEVELS[1:]
 
 # Standard Reference FPGA Device Capacities
 FPGA_DEVICE_CAPACITIES: Dict[str, Dict[str, int]] = {
@@ -74,50 +79,50 @@ class FpgaEstimator:
         out_mapped_vlog: Optional[str | Path] = None,
         work_dir: Optional[str | Path] = None,
         out_mapped_json: Optional[str | Path] = None,
+        verify: bool = True,
+        dsp_level: str = "full",
     ) -> Dict[str, Any]:
-        """Synthesize a Verilog netlist to target FPGA primitives and extract resource counts."""
+        """Synthesize a Verilog netlist to target FPGA primitives and extract resource counts.
+
+        verify: simulate a mapping that uses DSP48E1s against its source and map again with narrower
+        DSP use when they differ (LEVELS, see dsp_guard). dsp_level: the DSP use to start from, so an
+        approximate design is mapped no wider than its exact design was.
+        """
         netlist = Path(netlist_path).resolve()
         if not netlist.exists():
             raise FileNotFoundError(f"Netlist file not found: {netlist}")
 
         t0 = time.time()
+        names = [n for n, _, _ in LEVELS]
+        first = names.index(dsp_level) if dsp_level in names else 0
         ckey = cache.make_key("synth", [netlist], top=top_module, family=self.family, nodsp=self.nodsp,
-                              vlog=bool(out_mapped_vlog), json=bool(out_mapped_json))
+                              vlog=bool(out_mapped_vlog), json=bool(out_mapped_json), dsp_guard=int(verify),
+                              dsp_level=names[first])
         hit = cache.load("synth", ckey)
         if hit is not None:
             res, fdir = hit
             if (not out_mapped_vlog or cache.restore(fdir, "mapped.v", out_mapped_vlog)) and \
                     (not out_mapped_json or cache.restore(fdir, "mapped.json", out_mapped_json)):
                 return self._device_fields(dict(res))
-        dsp_flag = "-nodsp" if self.nodsp else ""
-        out_vlog_cmd = f"write_verilog -noattr {out_mapped_vlog};" if out_mapped_vlog else ""
-        if out_mapped_json:
-            out_vlog_cmd += f" write_json {out_mapped_json};"
-        if out_vlog_cmd:
-            # Public names for every net so the mapped Verilog, its JSON and simulation VCDs agree
-            out_vlog_cmd = f"rename -enumerate -pattern axn_%; {out_vlog_cmd}"
-
-        yosys_script = (
-            f"read_verilog -sv {netlist}; "
-            f"setattr -unset keep_hierarchy; "
-            f"synth_xilinx -family {self.family} -flatten -noiopad {dsp_flag} -top {top_module}; "
-            f"{out_vlog_cmd} "
-            f"ltp; "
-            f"stat -json"
-        )
-
-        cmd = yosys_cmd() + ["-p", yosys_script]
-        proc = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            cwd=str(work_dir) if work_dir else None,
-        )
-
-        if proc.returncode != 0:
-            logger.error("Yosys synth_xilinx failed: %s", proc.stderr)
-            raise RuntimeError(f"Yosys synth_xilinx failed with code {proc.returncode}: {proc.stderr}")
+        with tempfile.TemporaryDirectory(prefix="axf_synth_") as tmp:
+            map_v = Path(out_mapped_vlog) if out_mapped_vlog else (Path(tmp) / "mapped.v" if verify and not self.nodsp else None)
+            dsp_packing, prefix, flag = LEVELS[first]
+            proc = self._synth(netlist, top_module, map_v, out_mapped_json, work_dir, prefix=prefix, nodsp=flag)
+            mapping_check = "not run"
+            if verify and map_v is not None and not self.nodsp and dsp_used(map_v.read_text(errors="ignore")):
+                same = same_function(netlist, map_v, top_module, Path(tmp) / "guard")
+                mapping_check = {True: "match", None: "not checkable"}.get(same, "fallback")
+                if same is False:
+                    # Yosys DSP mapping changes the function: narrower DSP use until the mapping checks out
+                    for dsp_packing, prefix, flag in LEVELS[first + 1:]:
+                        logger.warning("%s: DSP mapping changes the function; mapped again with DSP use '%s'",
+                                       top_module, dsp_packing)
+                        proc = self._synth(netlist, top_module, map_v, out_mapped_json, work_dir, prefix=prefix, nodsp=flag)
+                        if same_function(netlist, map_v, top_module, Path(tmp) / "guard") is not False:
+                            break
+                    else:
+                        logger.error("%s: no DSP setting gives a mapping that matches the source", top_module)
+                        dsp_packing = "unverified"
 
         # Parse JSON stat output
         stat_data = self._extract_json_stat(proc.stdout)
@@ -199,6 +204,8 @@ class FpgaEstimator:
             "bram_utilization_pct": round(((ramb36_count + 0.5 * ramb18_count) / self.device_capacity["bram36"]) * 100.0, 3),
             "cells_by_type": cells_by_type,
             "synth_time_sec": round(elapsed, 2),
+            "dsp_packing": dsp_packing,
+            "mapping_check": mapping_check,
         }
         cfiles = {}
         if out_mapped_vlog:
@@ -207,6 +214,25 @@ class FpgaEstimator:
             cfiles["mapped.json"] = out_mapped_json
         cache.save("synth", ckey, result, cfiles)
         return dict(result)
+
+    def _synth(self, netlist: Path, top: str, map_v: Optional[Path], map_j: Optional[str | Path],
+               work_dir: Optional[str | Path], prefix: str = "", nodsp: bool = False) -> subprocess.CompletedProcess:
+        """One synth_xilinx run; writes the mapped Verilog/JSON when asked, prints ltp and stat -json."""
+        dsp_flag = "-nodsp" if self.nodsp or nodsp else ""
+        out_cmd = f"write_verilog -noattr {map_v};" if map_v else ""
+        if map_j:
+            out_cmd += f" write_json {map_j};"
+        if out_cmd:
+            # Public names for every net so the mapped Verilog, its JSON and simulation VCDs agree
+            out_cmd = f"rename -enumerate -pattern axn_%; {out_cmd}"
+        script = (f"{prefix}read_verilog -sv {netlist}; setattr -unset keep_hierarchy; "
+                  f"synth_xilinx -family {self.family} -flatten -noiopad {dsp_flag} -top {top}; {out_cmd} ltp; stat -json")
+        proc = subprocess.run(yosys_cmd() + ["-p", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                              cwd=str(work_dir) if work_dir else None)
+        if proc.returncode != 0:
+            logger.error("Yosys synth_xilinx failed: %s", proc.stderr)
+            raise RuntimeError(f"Yosys synth_xilinx failed with code {proc.returncode}: {proc.stderr}")
+        return proc
 
     def _device_fields(self, res: Dict[str, Any]) -> Dict[str, Any]:
         """Set the device name, capacity and utilization percentages of a synthesis result for self.device"""

@@ -33,6 +33,8 @@ def improves(res: Dict[str, Any], exact: Dict[str, Any], goal: str = "area") -> 
         return saves(res, exact)
     if goal == "lut_wce":
         return res["total_luts"] < exact["total_luts"] and res["dsps"] <= exact["dsps"]
+    if goal == "power_wce":
+        return res.get("power_mw") is not None and res["power_mw"] < exact["power_mw"] and res["dsps"] <= exact["dsps"]
     if res["dsps"] > exact["dsps"] or cost(res) > cost(exact):
         return False
     if goal == "timing":
@@ -44,6 +46,8 @@ def no_savings_reason(res: Dict[str, Any], exact: Dict[str, Any]) -> str:
     if res["dsps"] > exact["dsps"]:
         return f"uses more DSP blocks than the exact design (DSP {exact['dsps']}->{res['dsps']})"
     dsp = f", DSP {exact['dsps']}->{res['dsps']}" if exact["dsps"] or res["dsps"] else ""
+    if exact.get("power_mw") is not None:
+        dsp += f", power {exact['power_mw']:.4f}->{res.get('power_mw')} mW"
     return (f"no top-level savings (LC {exact['estimated_lcs']}->{res['estimated_lcs']}, "
             f"LUT {exact['total_luts']}->{res['total_luts']}){dsp}")
 
@@ -66,6 +70,7 @@ class Tools:
     measure: Callable[[Path, str], Measurement]                              # application stream
     heldout: Optional[Callable[[Path, Any, str], Tuple[Optional[Dict[str, Any]], Optional[str]]]] = None
     prove: Optional[Callable[[Path, Optional[Path]], Tuple[str, str]]] = None  # (top, cone) -> (control, WCE) status
+    power: Optional[Callable[[Path, Path, str], Optional[float]]] = None       # (mapped .v, mapped .json, tag) -> mW
 
 
 @dataclass
@@ -106,6 +111,8 @@ class Attempt:
             rec.update(gate=self.gate, reason=self.reason)
         if self.res is not None:
             rec.update(lcs=self.res["estimated_lcs"], luts=self.res["total_luts"], savings_ok=self.savings_ok)
+            if self.res.get("power_mw") is not None:
+                rec["power_mw"] = self.res["power_mw"]
         if self.err_ok is not None:
             rec["err_ok"] = self.err_ok
         if self.measured is not None:
@@ -129,6 +136,8 @@ class Acceptance:
         a = Attempt(label, variant, Path(top_v), Path(work) / "approx_mapped.v", Path(work) / "approx_mapped.json",
                     cone_v, info=dict(info or {}))
         a.res = self.tools.synth(a.top_v, a.map_v, a.map_j)
+        if self.goal == "power_wce":
+            a.res = dict(a.res, power_mw=self.tools.power(a.map_v, a.map_j, key))
         a.savings_ok = improves(a.res, self.exact_res, self.goal)
         if not a.savings_ok:
             return a.reject("savings", no_savings_reason(a.res, self.exact_res))
