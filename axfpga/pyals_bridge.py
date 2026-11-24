@@ -23,6 +23,17 @@ if not DEFAULT_CATALOG_PATH.exists():
         DEFAULT_CATALOG_PATH = ALT_PATH
 
 
+def _splice(content: str, edits: List[tuple]) -> str:
+    """Apply (start, end, text) edits, in increasing start order, in one pass."""
+    out, pos = [], 0
+    for start, end, text in edits:
+        out.append(content[pos:start])
+        out.append(text)
+        pos = end
+    out.append(content[pos:])
+    return "".join(out)
+
+
 class PyAlsBridge:
     """Bridge coordinating pyALS and pyALSlib approximate logic synthesis for AxFPGA."""
 
@@ -46,6 +57,19 @@ class PyAlsBridge:
 
         self.cut_size = cut_size
         self.cache = FpgaCatalogCache(str(self.catalog_db))
+        self._memo: Dict[tuple, Any] = {}
+
+    def _input_drop(self, spec: str, dist: int) -> List[Dict[str, Any]]:
+        key = ("drop", spec, dist)
+        if key not in self._memo:
+            self._memo[key] = self.cache.get_input_dropping_approx_luts(spec, max_dist=dist)
+        return self._memo[key]
+
+    def _lut_at_dist(self, spec: str, dist: int):
+        key = ("dist", spec, dist)
+        if key not in self._memo:
+            self._memo[key] = self.cache.get_lut_at_dist(spec, dist)
+        return self._memo[key]
 
     def generate_catalog_candidates(self, bound: float, exact_cone_path: Optional[str | Path] = None) -> List[Dict[str, Any]]:
         """Map cone to 4-LUT network and generate approximate candidate netlists from lut_catalog.db."""
@@ -92,7 +116,7 @@ class PyAlsBridge:
             return candidates
 
         for dist in [1, 2, 3, 4]:
-            mod_content = content
+            edits = []
             num_replaced = 0
 
             for match in assign_matches:
@@ -102,18 +126,18 @@ class PyAlsBridge:
                 inputs_str = match.group(4)
 
                 bin_spec = bin(int(hex_str, 16))[2:].zfill(width_bits)[::-1]
-                input_drop_luts = self.cache.get_input_dropping_approx_luts(bin_spec, max_dist=dist)
+                input_drop_luts = self._input_drop(bin_spec, dist)
                 if input_drop_luts:
                     best_cand = input_drop_luts[0]
                     synth_spec = best_cand["synth_spec"][::-1]
                     approx_hex = f"{int(synth_spec, 2):0{max(1, width_bits // 4)}x}"
                     rep_assign = f"assign {wire_name} = {width_bits}'h{approx_hex} >> {{{inputs_str}}};"
-                    mod_content = mod_content.replace(match.group(0), rep_assign)
+                    edits.append((match.start(), match.end(), rep_assign))
                     num_replaced += 1
 
             if num_replaced > 0:
                 cand_v = self.work_dir / f"cand_pyals_input_drop_dist{dist}.v"
-                cand_v.write_text(mod_content, encoding="utf-8")
+                cand_v.write_text(_splice(content, edits), encoding="utf-8")
                 candidates.append({
                     "name": f"pyALS_input_drop_dist{dist}",
                     "path": cand_v,
@@ -130,7 +154,7 @@ class PyAlsBridge:
         for k in [1, 2, 3, 4]:
             if k <= len(assign_matches):
                 for dist in [1, 2]:
-                    mod_content = content
+                    edits = []
                     num_replaced = 0
                     for match in assign_matches[:k]:
                         wire_name = match.group(1)
@@ -138,17 +162,17 @@ class PyAlsBridge:
                         hex_str = match.group(3)
                         inputs_str = match.group(4)
                         bin_spec = bin(int(hex_str, 16))[2:].zfill(width_bits)[::-1]
-                        input_drop_luts = self.cache.get_input_dropping_approx_luts(bin_spec, max_dist=dist)
+                        input_drop_luts = self._input_drop(bin_spec, dist)
                         if input_drop_luts:
                             best_cand = input_drop_luts[0]
                             synth_spec = best_cand["synth_spec"][::-1]
                             approx_hex = f"{int(synth_spec, 2):0{max(1, width_bits // 4)}x}"
                             rep_assign = f"assign {wire_name} = {width_bits}'h{approx_hex} >> {{{inputs_str}}};"
-                            mod_content = mod_content.replace(match.group(0), rep_assign)
+                            edits.append((match.start(), match.end(), rep_assign))
                             num_replaced += 1
                     if num_replaced > 0:
                         cand_v = self.work_dir / f"cand_pyals_lsb_drop_{k}_dist{dist}.v"
-                        cand_v.write_text(mod_content, encoding="utf-8")
+                        cand_v.write_text(_splice(content, edits), encoding="utf-8")
                         candidates.append({
                             "name": f"pyALS_lsb_drop_{k}_dist{dist}",
                             "path": cand_v,
@@ -159,7 +183,7 @@ class PyAlsBridge:
                         })
 
         for dist in [1, 2, 3, 4]:
-            mod_content = content
+            edits = []
             num_replaced = 0
 
             for match in cell_matches:
@@ -168,17 +192,17 @@ class PyAlsBridge:
                 cell_name = match.group(4)
                 conn_str = match.group(5)
 
-                input_drop_luts = self.cache.get_input_dropping_approx_luts(bin_spec, max_dist=dist)
+                input_drop_luts = self._input_drop(bin_spec, dist)
                 if input_drop_luts:
                     best_cand = input_drop_luts[0]
                     synth_spec = best_cand["synth_spec"][::-1]
                     rep_cell = f"\\$lut #( .LUT({width_bits}'b{synth_spec}), .WIDTH({width_bits}) ) {cell_name} ({conn_str});"
-                    mod_content = mod_content.replace(match.group(0), rep_cell)
+                    edits.append((match.start(), match.end(), rep_cell))
                     num_replaced += 1
 
             if num_replaced > 0:
                 cand_v = self.work_dir / f"cand_pyals_cell_input_drop_dist{dist}.v"
-                cand_v.write_text(mod_content, encoding="utf-8")
+                cand_v.write_text(_splice(content, edits), encoding="utf-8")
                 candidates.append({
                     "name": f"pyALS_cell_input_drop_dist{dist}",
                     "path": cand_v,
@@ -191,7 +215,7 @@ class PyAlsBridge:
 
         # distance-k rewrites of assign-style LUTs
         for dist in [1, 2, 3, 4]:
-            mod_content = content
+            edits = []
             num_replaced = 0
 
             for match in assign_matches:
@@ -201,18 +225,18 @@ class PyAlsBridge:
                 inputs_str = match.group(4)
 
                 bin_spec = bin(int(hex_str, 16))[2:].zfill(width_bits)[::-1]
-                approx_lut = self.cache.get_lut_at_dist(bin_spec, dist)
+                approx_lut = self._lut_at_dist(bin_spec, dist)
 
                 if approx_lut:
                     synth_spec = approx_lut[0][::-1]
                     approx_hex = f"{int(synth_spec, 2):0{max(1, width_bits // 4)}x}"
                     rep_assign = f"assign {wire_name} = {width_bits}'h{approx_hex} >> {{{inputs_str}}};"
-                    mod_content = mod_content.replace(match.group(0), rep_assign)
+                    edits.append((match.start(), match.end(), rep_assign))
                     num_replaced += 1
 
             if num_replaced > 0:
                 cand_v = self.work_dir / f"cand_pyals_dist{dist}.v"
-                cand_v.write_text(mod_content, encoding="utf-8")
+                cand_v.write_text(_splice(content, edits), encoding="utf-8")
                 candidates.append({
                     "name": f"pyALS_dist{dist}",
                     "path": cand_v,
@@ -225,7 +249,7 @@ class PyAlsBridge:
 
         # distance-k rewrites of $lut cells
         for dist in [1, 2, 3, 4]:
-            mod_content = content
+            edits = []
             num_replaced = 0
 
             for match in cell_matches:
@@ -234,16 +258,16 @@ class PyAlsBridge:
                 cell_name = match.group(4)
                 conn_str = match.group(5)
 
-                approx_lut = self.cache.get_lut_at_dist(bin_spec, dist)
+                approx_lut = self._lut_at_dist(bin_spec, dist)
                 if approx_lut:
                     synth_spec = approx_lut[0][::-1]
                     rep_cell = f"\\$lut #( .LUT({width_bits}'b{synth_spec}), .WIDTH({width_bits}) ) {cell_name} ({conn_str});"
-                    mod_content = mod_content.replace(match.group(0), rep_cell)
+                    edits.append((match.start(), match.end(), rep_cell))
                     num_replaced += 1
 
             if num_replaced > 0:
                 cand_v = self.work_dir / f"cand_pyals_cell_dist{dist}.v"
-                cand_v.write_text(mod_content, encoding="utf-8")
+                cand_v.write_text(_splice(content, edits), encoding="utf-8")
                 candidates.append({
                     "name": f"pyALS_cell_dist{dist}",
                     "path": cand_v,
