@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from axfpga import cache
-from axfpga.acceptance import cost
+from axfpga.acceptance import cost, figures, regressions
 from axfpga.activity_power import estimate_dynamic_power, run_vector_sim
 from axfpga.cone_interface import parse_cone_interface
 from axfpga.config import xilinx_cells_sim, yosys_cmd
@@ -58,10 +58,10 @@ def wce_objectives(rec: Dict[str, Any], metric: str, primary: str, base: Dict[st
 class GoalMixin:
     """Search mode of an evaluator: the default objectives, or (metric, error) with a widened error region."""
 
-    goal, primary, metric = "area", "wce", None
+    goal, primary, metric, depth_slack, gate_ref = "area", "wce", None, 0, None
 
-    def configure(self, goal: str, primary: str) -> None:
-        self.goal, self.primary = goal, primary
+    def configure(self, goal: str, primary: str, depth_slack: int = 0) -> None:
+        self.goal, self.primary, self.depth_slack = goal, primary, depth_slack
         self.metric = WCE_GOALS.get(goal)
         if self.metric:
             if self.base.get(self.metric) is None:
@@ -71,6 +71,16 @@ class GoalMixin:
             self.base_objectives = (float(self.base[self.metric]), cap, 0.0)
         else:
             self.search_limits = dict(self.limits)
+
+    def gate(self, rec: Dict[str, Any]) -> None:
+        """Under a *_wce goal, a point worse than the exact design in LC, LUT, DSP or depth is infeasible."""
+        if not self.metric or not rec.get("feasible") or rec.get("cost") is None:
+            return
+        b = self.base
+        base = self.gate_ref or (figures(b) if "estimated_lcs" in b else {k: b.get(k) for k in ("lcs", "luts", "dsps", "depth")})
+        worse = regressions({k: rec.get(k) for k in ("lcs", "luts", "dsps", "depth")}, base, self.depth_slack)
+        if worse:
+            rec.update(feasible=False, violations=list(rec.get("violations") or []) + ["worse than exact: " + ", ".join(worse)])
 
     def wce_objectives(self, rec: Dict[str, Any]) -> Tuple[float, float, float]:
         return wce_objectives(rec, self.metric, self.primary, self.base)
@@ -289,7 +299,7 @@ class ConeEvaluator(GoalMixin):
             c = self.estimator.evaluate_netlist(src, top_module=top, out_mapped_vlog=map_v, out_mapped_json=map_j,
                                                 verify=verify, dsp_level=self.dsp_level)
             rec = {"lcs": c["estimated_lcs"], "luts": c["total_luts"], "dsps": c["dsps"], "carry4": c["carry4"],
-                   "ffs": c.get("ffs", 0), "cost": cost(c), "depth": int(c.get("logic_levels") or 0),
+                   "ffs": c.get("ffs", 0), "cost": cost(c), "depth": c.get("logic_levels"),
                    "power_mw": None, "synth_s": float(c.get("synth_time_sec") or 0.0), "dsp_packing": c.get("dsp_packing")}
             try:
                 if ctx is not None:
@@ -441,6 +451,7 @@ endmodule
             if not msgs or synth_infeasible:
                 try:
                     rec.update(self._cost(Path(cand_v), "cand"))
+                    self.gate(rec)
                 except Exception as exc:
                     rec.update(ok=False, feasible=False, violations=[f"synthesis failed: {exc}"[:200]], violation=1e6)
         rec["key"] = key
