@@ -12,11 +12,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from axfpga import cache
-from axfpga.config import xilinx_cells_sim
+from axfpga.config import xilinx_sim_lib
 
 logger = logging.getLogger("axfpga.activity_power")
 
-XILINX_CELLS_SIM = xilinx_cells_sim()   # pinned Yosys share (pyosys wheel)
+XILINX_CELLS_SIM = xilinx_sim_lib()   # pinned Yosys share (pyosys wheel), functional BRAMs
 CYCLE_NS = 10
 
 # Energy assumptions (pJ), 7-Series @ VCCINT = 1.0 V, including local + general routing of the driven net.

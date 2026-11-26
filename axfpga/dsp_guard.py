@@ -15,7 +15,7 @@ import subprocess
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from axfpga.config import xilinx_cells_sim, yosys_cmd
+from axfpga.config import xilinx_cells_sim, xilinx_sim_lib, yosys_cmd
 
 logger = logging.getLogger("axfpga.dsp_guard")
 
@@ -104,7 +104,7 @@ def same_function(src: Path, mapped: Path, top: str, work: Path, cycles: int = C
     tb.write_text("\n".join(L) + "\n")
     try:
         r = subprocess.run(["iverilog", "-g2012", "-o", str(vvp), "-s", "tb_guard", str(tb), str(gold), str(gate),
-                            str(xilinx_cells_sim())], capture_output=True, text=True, timeout=1800)
+                            str(xilinx_sim_lib())], capture_output=True, text=True, timeout=1800)
         if r.returncode != 0:
             logger.warning("mapping check of %s does not compile: %s", top, r.stderr[-300:])
             return None

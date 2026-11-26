@@ -15,7 +15,7 @@ from pyosys import libyosys as ys
 
 from axfpga import cache
 from axfpga.certification import ProofStatus
-from axfpga.config import xilinx_cells_sim, yosys_cmd
+from axfpga.config import xilinx_cells_sim, xilinx_sim_lib, yosys_cmd
 from axfpga.parallel import YOSYS_LOCK, yosys_serialized
 from axfpga.ports import resolve_clock_reset
 
@@ -996,7 +996,7 @@ class MiterVerifier:
 
             extra_libs = []
             if needs_fpga:
-                xil_sim = xilinx_cells_sim()
+                xil_sim = xilinx_sim_lib()
                 if xil_sim.exists():
                     extra_libs.append(str(xil_sim))
 

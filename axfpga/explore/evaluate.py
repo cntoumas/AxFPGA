@@ -20,7 +20,7 @@ from axfpga import cache
 from axfpga.acceptance import cost, figures, regressions
 from axfpga.activity_power import estimate_dynamic_power, run_vector_sim
 from axfpga.cone_interface import parse_cone_interface
-from axfpga.config import xilinx_cells_sim, yosys_cmd
+from axfpga.config import xilinx_sim_lib, yosys_cmd
 from axfpga.dsp_guard import dsp_used, same_function
 from axfpga.estimator import FALLBACKS, FpgaEstimator
 
@@ -392,7 +392,7 @@ endmodule
         cv.write_text(text)
         tb.write_text(self._tb(mod, out))
         try:
-            libs = [str(xilinx_cells_sim())] if _XILINX_PRIM.search(text) else []
+            libs = [str(xilinx_sim_lib())] if _XILINX_PRIM.search(text) else []
             r = subprocess.run(["iverilog", "-g2012", "-o", str(vvp), "-s", "tb_explore", str(tb), str(cv)] + libs,
                                capture_output=True, text=True, timeout=600)
             if r.returncode != 0:
@@ -401,8 +401,12 @@ endmodule
             r = subprocess.run(["vvp", "-n", str(vvp)], capture_output=True, text=True, timeout=1800)
             if r.returncode != 0 or not out.exists():
                 return None
+            lines = [ln.strip() for ln in out.read_text().split() if ln.strip()]
+            if lines and not any(re.search(r"[01]", ln) for ln in lines):
+                logger.debug("candidate %s simulates to X on every vector", cand_v)
+                return None
             # binary, so an undriven bit reads 0 without hiding the driven bits of its hex digit
-            raw = [int(re.sub(r"[xXzZ]", "0", ln.strip()), 2) for ln in out.read_text().split() if ln.strip()]
+            raw = [int(re.sub(r"[xXzZ]", "0", ln), 2) for ln in lines]
         finally:
             for f in (cv, tb, vvp, out):
                 f.unlink(missing_ok=True)
