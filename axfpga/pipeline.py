@@ -967,6 +967,7 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
         if best is not None:
             info["winner"] = {"technique": best.info["technique"], "candidate": best.candidate,
                               "genome": best.info.get("genome"), "over_bound": best.info["over_bound"]}
+            _front_with_champion(info, best, d, acc.exact_res)
             return best, None, info
     if not winners:
         reasons = [r for _, w in results for r in w["reasons"]]
@@ -979,7 +980,34 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
         if a is not best:
             a.outcome = PASSED               # proven, but another pool's design is better
     info["winner"] = {"technique": best.info["technique"], "candidate": best.candidate, "genome": best.info.get("genome")}
+    _front_with_champion(info, best, d, acc.exact_res)
     return best, None, info
+
+
+def _front_with_champion(info: Dict[str, Any], a: Attempt, d: Prepared, e: Dict[str, Any]) -> None:
+    """The accepted design is always a design_front point, whatever the front sampling picked."""
+    if "design_front" not in info:
+        return
+    front = info["design_front"]
+    for r in front:
+        r.setdefault("accepted", False)
+    res, errs = a.res, a.measured.errs
+    out_bits = dict(d.ports["outputs"]).get(d.bench["relax_wire"])
+    rec = {"technique": a.info.get("technique"), "describe": a.candidate[:200], "variant": a.variant, "accepted": True,
+           "luts": res["total_luts"], "ffs": res["ffs"], "dsps": res["dsps"], "carry4": res["carry4"],
+           "lcs": res["estimated_lcs"], "depth": res.get("logic_levels"), "saved_luts_pct": _pct_saved(e["total_luts"], res["total_luts"]),
+           "wce": errs["wce"], "med": errs["med"], "mred_pct": errs["mred"] * 100.0,
+           "wce_pct": round(100.0 * errs["wce"] / ((1 << out_bits) - 1), 6) if out_bits else None,
+           "app_value": a.measured.app["value"], "meets_limits": not a.measured.violations,
+           "violations": list(a.measured.violations)[:3]}
+    if res.get("power_mw") is not None:
+        rec.update(power_mw=res["power_mw"], saved_power_pct=_pct_saved(e["power_mw"], res["power_mw"]))
+    same = [r for r in front if r.get("luts") == rec["luts"] and r.get("wce") == rec["wce"] and r.get("lcs") == rec["lcs"]]
+    if same:
+        same[0]["accepted"] = True
+        return
+    front.append(rec)
+    front.sort(key=lambda r: (r.get("wce") is None, r.get("wce") or 0.0, r.get("luts") or 0))
 
 
 def _resolve_quality(evaluator: Any, bench: Dict[str, Any]) -> QualitySpec:

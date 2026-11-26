@@ -125,3 +125,19 @@ def test_search_gate_marks_worse_points_infeasible():
 def test_power_wce_config_env(monkeypatch):
     monkeypatch.setenv("AXFPGA_GOAL", "power_wce")
     assert RunConfig.from_env().goal == "power_wce"
+
+
+def test_design_front_always_holds_the_champion():
+    from types import SimpleNamespace
+    from axfpga.acceptance import Measurement
+    from axfpga.pipeline import _front_with_champion
+    d = SimpleNamespace(ports={"outputs": [("S", 17)]}, bench={"relax_wire": "S"})
+    exact = {"total_luts": 50, "power_mw": 2.0}
+    a = SimpleNamespace(info={"technique": "ppg_design"}, candidate="ppg_design: depth 3", variant="design",
+                        res={"total_luts": 30, "ffs": 0, "dsps": 0, "carry4": 0, "estimated_lcs": 30, "logic_levels": 4},
+                        measured=Measurement({"wce": 7.0, "med": 1.0, "mred": 0.0}, {"value": 1.0}, [], []))
+    info = {"design_front": [{"luts": 40, "wce": 3.0, "lcs": 40}]}
+    _front_with_champion(info, a, d, exact)
+    assert [r["accepted"] for r in info["design_front"]] == [False, True]
+    _front_with_champion(info, a, d, exact)
+    assert len(info["design_front"]) == 2
