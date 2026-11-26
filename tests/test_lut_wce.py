@@ -43,11 +43,22 @@ def test_wce_fitness_prefers_points_within_real_limits():
     assert ev.wce_fitness(rec(None, 0.0, feasible=False)) > outside
 
 
-def test_improves_lut_wce_is_lut_only():
-    exact = {"total_luts": 50, "dsps": 2, "estimated_lcs": 60}
-    assert improves({"total_luts": 40, "dsps": 2, "estimated_lcs": 70}, exact, "lut_wce")
+def test_improves_lut_wce_needs_fewer_luts_and_nothing_worse():
+    exact = {"total_luts": 50, "dsps": 2, "estimated_lcs": 60, "logic_levels": 8}
+    assert improves({"total_luts": 40, "dsps": 2, "estimated_lcs": 55, "logic_levels": 8}, exact, "lut_wce")
     assert not improves({"total_luts": 50, "dsps": 1, "estimated_lcs": 40}, exact, "lut_wce")
     assert not improves({"total_luts": 40, "dsps": 3, "estimated_lcs": 40}, exact, "lut_wce")
+    assert not improves({"total_luts": 40, "dsps": 2, "estimated_lcs": 70}, exact, "lut_wce")       # CARRY4 grew
+    assert not improves({"total_luts": 40, "dsps": 2, "estimated_lcs": 55, "logic_levels": 9}, exact, "lut_wce")
+    assert improves({"total_luts": 40, "dsps": 2, "estimated_lcs": 55, "logic_levels": 9}, exact, "lut_wce", depth_slack=1)
+    assert improves({"total_luts": 40, "dsps": 2, "estimated_lcs": 55, "logic_levels": None}, exact, "lut_wce")
+
+
+def test_no_savings_reason_names_the_worse_figures():
+    from axfpga.acceptance import no_savings_reason
+    exact = {"total_luts": 50, "dsps": 2, "estimated_lcs": 60, "logic_levels": 8}
+    why = no_savings_reason({"total_luts": 40, "dsps": 2, "estimated_lcs": 70, "logic_levels": 12}, exact, "lut_wce")
+    assert why.startswith("no top-level savings") and "LC 60->70" in why and "logic depth 8->12" in why
 
 
 def test_within_uses_real_limits():
@@ -88,12 +99,27 @@ def test_power_wce_needs_exact_power():
         ev.configure("power_wce", "wce")
 
 
-def test_improves_power_wce_is_power_only():
+def test_improves_power_wce_needs_less_power_and_nothing_worse():
     exact = {"total_luts": 50, "dsps": 2, "estimated_lcs": 60, "power_mw": 3.0}
-    assert improves({"total_luts": 60, "dsps": 2, "estimated_lcs": 70, "power_mw": 2.5}, exact, "power_wce")
+    assert improves({"total_luts": 50, "dsps": 2, "estimated_lcs": 60, "power_mw": 2.5}, exact, "power_wce")
+    assert not improves({"total_luts": 60, "dsps": 2, "estimated_lcs": 70, "power_mw": 2.5}, exact, "power_wce")
+    assert not improves({"total_luts": 52, "dsps": 2, "estimated_lcs": 58, "power_mw": 2.5}, exact, "power_wce")
     assert not improves({"total_luts": 40, "dsps": 2, "estimated_lcs": 40, "power_mw": 3.0}, exact, "power_wce")
     assert not improves({"total_luts": 40, "dsps": 3, "estimated_lcs": 40, "power_mw": 1.0}, exact, "power_wce")
     assert not improves({"total_luts": 40, "dsps": 2, "estimated_lcs": 40, "power_mw": None}, exact, "power_wce")
+
+
+def test_search_gate_marks_worse_points_infeasible():
+    from axfpga.explore.evaluate import GoalMixin
+    ev = GoalMixin()
+    ev.metric, ev.depth_slack = "luts", 0
+    ev.base = {"lcs": 60, "luts": 50, "dsps": 0, "depth": 8}
+    ok = {"feasible": True, "cost": 1, "lcs": 55, "luts": 45, "dsps": 0, "depth": 8, "violations": []}
+    bad = dict(ok, lcs=61, depth=9)
+    ev.gate(ok)
+    ev.gate(bad)
+    assert ok["feasible"] and not bad["feasible"]
+    assert "LC 60->61" in bad["violations"][0] and "logic depth 8->9" in bad["violations"][0]
 
 
 def test_power_wce_config_env(monkeypatch):

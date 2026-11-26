@@ -27,22 +27,42 @@ def saves(res: Dict[str, Any], exact: Dict[str, Any]) -> bool:
                                        and res["total_luts"] < exact["total_luts"])
 
 
-def improves(res: Dict[str, Any], exact: Dict[str, Any], goal: str = "area") -> bool:
-    """The first gate: area must be saved; power and timing goals must not cost area."""
+def figures(res: Dict[str, Any]) -> Dict[str, Any]:
+    """LC, LUT, DSP and logic depth of a whole-design synthesis result."""
+    return {"lcs": res["estimated_lcs"], "luts": res["total_luts"], "dsps": res["dsps"], "depth": res.get("logic_levels")}
+
+
+def regressions(cand: Dict[str, Any], exact: Dict[str, Any], depth_slack: int = 0) -> List[str]:
+    """Figures of ``cand`` worse than ``exact`` (both as ``figures``); an unknown depth is not compared."""
+    out = [f"{name} {exact[k]}->{cand[k]}" for k, name in (("dsps", "DSP"), ("lcs", "LC"), ("luts", "LUT"))
+           if cand[k] > exact[k]]
+    d, de = cand.get("depth"), exact.get("depth")
+    if d is not None and de is not None and d > de + depth_slack:
+        out.append(f"logic depth {de}->{d}")
+    return out
+
+
+def improves(res: Dict[str, Any], exact: Dict[str, Any], goal: str = "area", depth_slack: int = 0) -> bool:
+    """The first gate: area must be saved; the *_wce goals also keep LC, LUT, DSP and depth no worse."""
     if goal == "area":
         return saves(res, exact)
     if goal == "lut_wce":
-        return res["total_luts"] < exact["total_luts"] and res["dsps"] <= exact["dsps"]
+        return res["total_luts"] < exact["total_luts"] and not regressions(figures(res), figures(exact), depth_slack)
     if goal == "power_wce":
-        return res.get("power_mw") is not None and res["power_mw"] < exact["power_mw"] and res["dsps"] <= exact["dsps"]
+        return (res.get("power_mw") is not None and res["power_mw"] < exact["power_mw"]
+                and not regressions(figures(res), figures(exact), depth_slack))
     if res["dsps"] > exact["dsps"] or cost(res) > cost(exact):
         return False
     if goal == "timing":
-        return res.get("logic_levels", 0) < exact.get("logic_levels", 0) or saves(res, exact)
+        return (res.get("logic_levels") or 0) < (exact.get("logic_levels") or 0) or saves(res, exact)
     return True          # power: selected on the Cone's activity power; the whole-design figure is reported
 
 
-def no_savings_reason(res: Dict[str, Any], exact: Dict[str, Any]) -> str:
+def no_savings_reason(res: Dict[str, Any], exact: Dict[str, Any], goal: str = "area", depth_slack: int = 0) -> str:
+    if goal in ("lut_wce", "power_wce"):
+        worse = regressions(figures(res), figures(exact), depth_slack)
+        if worse:
+            return "no top-level savings: worse than the exact design (" + ", ".join(worse) + ")"
     if res["dsps"] > exact["dsps"]:
         return f"uses more DSP blocks than the exact design (DSP {exact['dsps']}->{res['dsps']})"
     dsp = f", DSP {exact['dsps']}->{res['dsps']}" if exact["dsps"] or res["dsps"] else ""
@@ -127,8 +147,8 @@ class Attempt:
 class Acceptance:
     """Decides whether a candidate design may replace the exact one."""
 
-    def __init__(self, exact_res: Dict[str, Any], tools: Tools, goal: str = "area"):
-        self.exact_res, self.tools, self.goal = exact_res, tools, goal
+    def __init__(self, exact_res: Dict[str, Any], tools: Tools, goal: str = "area", depth_slack: int = 0):
+        self.exact_res, self.tools, self.goal, self.depth_slack = exact_res, tools, goal, depth_slack
 
     def check(self, top_v: Path, label: str, variant: str, work: Path, key: str,
               cone_v: Optional[Path] = None, info: Optional[Dict[str, Any]] = None, relaxed: bool = False) -> Attempt:
@@ -138,9 +158,9 @@ class Acceptance:
         a.res = self.tools.synth(a.top_v, a.map_v, a.map_j)
         if self.goal == "power_wce":
             a.res = dict(a.res, power_mw=self.tools.power(a.map_v, a.map_j, key))
-        a.savings_ok = improves(a.res, self.exact_res, self.goal)
+        a.savings_ok = improves(a.res, self.exact_res, self.goal, self.depth_slack)
         if not a.savings_ok:
-            return a.reject("savings", no_savings_reason(a.res, self.exact_res))
+            return a.reject("savings", no_savings_reason(a.res, self.exact_res, self.goal, self.depth_slack))
         control = self.tools.control_ok(a.top_v)
         a.measured = self.tools.measure(a.top_v, key)
         fails = ([] if control else ["control outputs corrupted"]) + list(a.measured.violations)

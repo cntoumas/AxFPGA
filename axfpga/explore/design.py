@@ -90,9 +90,10 @@ class DesignEvaluator(GoalMixin):
                                                         out_mapped_vlog=map_v if want_power else None,
                                                         out_mapped_json=map_j if want_power else None)
                     rec.update(lcs=c["estimated_lcs"], luts=c["total_luts"], dsps=c["dsps"], carry4=c["carry4"],
-                               ffs=c.get("ffs", 0), cost=cost(c), depth=int(c.get("logic_levels") or 0), power_mw=None)
+                               ffs=c.get("ffs", 0), cost=cost(c), depth=c.get("logic_levels"), power_mw=None)
                     if want_power:
                         rec["power_mw"] = self._power(map_v, map_j, uid)
+                    self.gate(rec)
                 except Exception as exc:
                     rec.update(ok=False, feasible=False, violations=[f"synthesis failed: {exc}"[:200]], violation=1e6)
         rec["key"] = key

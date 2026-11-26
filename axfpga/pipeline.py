@@ -20,7 +20,7 @@ from axfpga.activity_power import estimate_dynamic_power, run_vector_sim
 from axfpga.cone_extractor import ConeExtractor
 from axfpga.certification import certification_record
 from axfpga import cache
-from axfpga.acceptance import ACCEPTED, PASSED, Acceptance, Attempt, Measurement, Tools, cost
+from axfpga.acceptance import ACCEPTED, PASSED, Acceptance, Attempt, Measurement, Tools, cost, figures
 from axfpga.config import RunConfig, yosys_cmd
 from axfpga.estimator import FpgaEstimator
 from axfpga.explore.design import DesignEvaluator
@@ -556,7 +556,7 @@ def run_design(spec: Union[DesignSpec, Dict[str, Any]], estimator: FpgaEstimator
         spec = DesignSpec.from_dict(spec)
     cfg = config or RunConfig.from_env()
     d = _prepare(spec, estimator, cfg, work_dir, evaluator)
-    acc = Acceptance(d.exact_res, _tools(d, estimator, cfg), cfg.goal)
+    acc = Acceptance(d.exact_res, _tools(d, estimator, cfg), cfg.goal, cfg.depth_slack)
     attempts: List[Attempt] = []
     cone_est = cone_estimator or FpgaEstimator(family="xc7", device=FPGA_DEVICE, nodsp=getattr(estimator, "nodsp", False))
     exact_power = acc.tools.power(d.exact_map_v, d.exact_map_j, "exact") if cfg.goal == "power_wce" else 0.0
@@ -704,7 +704,7 @@ DESIGN_BUDGET_FE = 300
 
 def _whole_design_key(a: Attempt, goal: str) -> Tuple[Any, ...]:
     """Order of accepted attempts of different pools, on whole-design numbers."""
-    depth = a.res.get("logic_levels", 0)
+    depth = a.res.get("logic_levels") or 0
     if goal == "lut_wce":
         return (a.res["total_luts"], a.measured.errs["wce"], a.candidate)
     if goal == "power_wce":
@@ -865,7 +865,9 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
                 logger.warning("design probe unavailable (%s): the search measures the error on the Cone output", exc)
             cev = ConeEvaluator(d.cone_v, d.cone_meta, ex_dir / "main" / "cone", cone_estimator, limits, probe=probe,
                                 design_power_vectors=_power_vectors(d) if cfg.goal == "power_wce" else None)
-            cev.configure(cfg.goal, primary)
+            cev.configure(cfg.goal, primary, cfg.depth_slack)
+            if cev.cost_scope == "design":
+                cev.gate_ref = figures(d.exact_res)         # in-context costs compare with the real exact design
             summary, rows = explore_cone(cev, d.cone_v, d.cone_meta, ex_dir / "main", cfg, float(bench["bound"]), primary)
             if summary is not None:
                 summary["error_measure"] = probe.describe if probe is not None else "Cone output, random vectors"
@@ -892,7 +894,7 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
                                   d.evaluator.fmt, bench["relax_wire"], d.skip,
                                   lambda src, out: _normalize_rtl(src, d.top, out), acc.exact_res, vectors=d.vectors,
                                   power_vectors=_power_vectors(d) if cfg.goal == "power_wce" else None)
-            dev.configure(cfg.goal, primary)
+            dev.configure(cfg.goal, primary, cfg.depth_slack)
             info["design_stimulus"] = dev.stimulus
             techs: List[Any] = []
             if ppgs and want("ppg_design"):

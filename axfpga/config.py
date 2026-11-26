@@ -35,6 +35,12 @@ def xilinx_cells_sim() -> Path:
     return yosys_share_dir() / "xilinx" / "cells_sim.v"
 
 
+def xilinx_sim_lib() -> Path:
+    """cells_sim.v for event simulation, with functional block RAM models."""
+    from axfpga.bram_sim import patched_cells_sim
+    return patched_cells_sim(xilinx_cells_sim())
+
+
 def yosys_abc() -> Path:
     """The ``yosys-abc`` binary bundled with the pinned Yosys."""
     return _pyosys_dir() / ("yosys-abc.exe" if os.name == "nt" else "yosys-abc")
@@ -74,6 +80,7 @@ class RunConfig:
     prove: bool = True                        # formal proofs of accepted designs; off: simulation checks only
     front_points: int = 0                     # Cone front points synthesized in the full design and reported
     no_exact_fallback: bool = False           # no design within the limits: keep the least-violating one that saves
+    depth_slack: int = 0                      # *_wce gates: logic levels allowed above the exact design's
 
     def __post_init__(self) -> None:
         if self.goal not in GOALS:
@@ -89,7 +96,8 @@ class RunConfig:
                                 ("seed", "AXFPGA_SEED", int), ("jobs", "AXFPGA_JOBS", int),
                                 ("population", "AXFPGA_POPULATION", int), ("islands", "AXFPGA_ISLANDS", int),
                                 ("lut_budget_fe", "AXFPGA_LUT_BUDGET_FE", int), ("lut_points", "AXFPGA_LUT_POINTS", int),
-                                ("tries", "AXFPGA_TRIES", int), ("front_points", "AXFPGA_FRONT_POINTS", int)):
+                                ("tries", "AXFPGA_TRIES", int), ("front_points", "AXFPGA_FRONT_POINTS", int),
+                                ("depth_slack", "AXFPGA_DEPTH_SLACK", int)):
             if env.get(var, "").strip():
                 kw[name] = conv(env[var].strip())
         techs = tuple(t.strip() for t in env.get("AXFPGA_TECHNIQUES", "").split(",") if t.strip())

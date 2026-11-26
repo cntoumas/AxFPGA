@@ -96,7 +96,7 @@ class FpgaEstimator:
         names = [n for n, _, _ in LEVELS]
         first = names.index(dsp_level) if dsp_level in names else 0
         ckey = cache.make_key("synth", [netlist], top=top_module, family=self.family, nodsp=self.nodsp,
-                              vlog=bool(out_mapped_vlog), json=bool(out_mapped_json), dsp_guard=int(verify),
+                              vlog=bool(out_mapped_vlog), json=bool(out_mapped_json), dsp_guard=int(verify), depth="comb",
                               dsp_level=names[first])
         hit = cache.load("synth", ckey)
         if hit is not None:
@@ -168,8 +168,8 @@ class FpgaEstimator:
 
         # Longest topological path (timing)
         m_ltp = re.search(r"Longest topological path in [^\n]+\(length=(\d+)\)", proc.stdout)
-        logic_levels = int(m_ltp.group(1)) if m_ltp else 1
-        crit_delay_ns = round(max(0.2, logic_levels * 0.474), 3)
+        logic_levels = int(m_ltp.group(1)) if m_ltp else None      # combinational depth, flip-flops excluded
+        crit_delay_ns = round(max(0.2, (logic_levels or 1) * 0.474), 3)
         fmax_mhz = round(1000.0 / crit_delay_ns, 1) if crit_delay_ns > 0 else 0.0
 
         # Power estimation on target FPGA (XC7A35T)
@@ -226,7 +226,7 @@ class FpgaEstimator:
             # Public names for every net so the mapped Verilog, its JSON and simulation VCDs agree
             out_cmd = f"rename -enumerate -pattern axn_%; {out_cmd}"
         script = (f"{prefix}read_verilog -sv {netlist}; setattr -unset keep_hierarchy; "
-                  f"synth_xilinx -family {self.family} -flatten -noiopad {dsp_flag} -top {top}; {out_cmd} ltp; stat -json")
+                  f"synth_xilinx -family {self.family} -flatten -noiopad {dsp_flag} -top {top}; {out_cmd} ltp * t:FD* %d; stat -json")
         proc = subprocess.run(yosys_cmd() + ["-p", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                               cwd=str(work_dir) if work_dir else None)
         if proc.returncode != 0:
