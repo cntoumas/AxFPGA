@@ -81,3 +81,28 @@ def test_concurrent_save_is_atomic(cache_on):
     cache.save("c", key, {"v": 1})
     cache.save("c", key, {"v": 2})          # second writer: first entry stays
     assert cache.load("c", key)[0] == {"v": 1}
+
+
+def test_prune_drops_least_recently_used(cache_on, tmp_path):
+    import os
+    big = tmp_path / "big.v"
+    big.write_bytes(b"x" * 1000)
+    keys = [cache.make_key("p", top=str(i)) for i in range(4)]
+    for i, k in enumerate(keys):
+        cache.save("p", k, i, {"big.v": big})
+        os.utime(cache._entry_dir("p", k), (100 + i, 100 + i))
+    cache.load("p", keys[0])                       # recently used again
+    freed = cache.prune(limit=3000)
+    assert freed > 0
+    assert cache.load("p", keys[0]) is not None and cache.load("p", keys[1]) is None
+
+
+def test_no_save_when_disk_nearly_full(cache_on, monkeypatch):
+    monkeypatch.setattr(cache, "_free_bytes", lambda p: 0)
+    key = cache.make_key("f", top="a")
+    cache.save("f", key, 1)
+    assert cache.load("f", key) is None
+
+
+def test_restore_of_pruned_entry_is_a_miss(cache_on, tmp_path):
+    assert not cache.restore(tmp_path / "gone", "mapped.v", tmp_path / "out.v")

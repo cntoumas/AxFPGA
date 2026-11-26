@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Tuple
 
@@ -21,10 +22,13 @@ logger = logging.getLogger(__name__)
 FORMAT = "1"                    # bump to invalidate every entry
 MAX_FILE_BYTES = 256 * 1024 * 1024   # larger output files (VCD) are not cached
 UNCACHEABLE_STATUS = {"TIMEOUT", "ERROR", "COMPILATION_ERROR", "INCONCLUSIVE"}
+PRUNE_EVERY_BYTES = 256 * 1024 * 1024   # bytes written by this process between size checks
 
 _lock = threading.Lock()
 _stats: Dict[str, Dict[str, int]] = {}
 _fingerprint: Optional[str] = None
+_written = 0
+_low_disk_logged = False
 
 
 def enabled() -> bool:
@@ -37,6 +41,58 @@ def disable() -> None:
 
 def root() -> Path:
     return Path(os.environ.get("AXFPGA_CACHE") or (Path.cwd() / "build" / ".cache")).expanduser().resolve()
+
+
+def max_bytes() -> int:
+    """Size cap of the cache (AXFPGA_CACHE_MAX_GB, default 20; 0 = no cap)."""
+    return int(float(os.environ.get("AXFPGA_CACHE_MAX_GB", "20") or 0) * 1024 ** 3)
+
+
+def min_free_bytes() -> int:
+    """Free space kept on the cache's file system (AXFPGA_CACHE_MIN_FREE_GB, default 5)."""
+    return int(float(os.environ.get("AXFPGA_CACHE_MIN_FREE_GB", "5") or 0) * 1024 ** 3)
+
+
+def _free_bytes(path: Path) -> int:
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return shutil.disk_usage(path).free
+
+
+def _entries() -> list:
+    """(last use, bytes, directory) of every entry."""
+    out = []
+    base = root()
+    if not base.is_dir():
+        return out
+    for d in base.glob("*/??/*"):
+        if d.name.startswith(".tmp_") or not d.is_dir():
+            continue
+        try:
+            size = sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
+            out.append((d.stat().st_mtime, size, d))
+        except OSError:
+            continue
+    return out
+
+
+def prune(limit: Optional[int] = None) -> int:
+    """Delete least recently used entries until the cache is at most 80 % of ``limit``; returns bytes freed."""
+    limit = max_bytes() if limit is None else limit
+    if limit <= 0:
+        return 0
+    entries = _entries()
+    total = sum(e[1] for e in entries)
+    if total <= limit:
+        return 0
+    freed = 0
+    for _, size, d in sorted(entries, key=lambda e: e[0]):
+        if total - freed <= 0.8 * limit:
+            break
+        shutil.rmtree(d, ignore_errors=True)
+        freed += size
+    logger.info("cache pruned: %.1f MB freed", freed / 1e6)
+    return freed
 
 
 def stats() -> Dict[str, Dict[str, int]]:
@@ -166,21 +222,28 @@ def load(ns: str, key: str) -> Optional[Tuple[Any, Path]]:
         _count(ns, "misses")
         return None
     _count(ns, "hits")
+    try:
+        os.utime(d, (time.time(), time.time()))
+    except OSError:
+        pass
     return value, d / "files"
 
 
 def restore(files_dir: Path, name: str, dest: Any) -> bool:
     src = files_dir / name
-    if not src.is_file():
-        return False
     dest = Path(dest)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(src, dest)
+    try:                                         # the entry may be pruned by another process meanwhile
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dest)
+    except OSError:
+        return False
     return True
 
 
 def save(ns: str, key: str, value: Any, files: Optional[Mapping[str, Any]] = None) -> None:
-    """Store ``value`` and the named output files (name -> path). Skipped when a file is missing or too large."""
+    """Store ``value`` and the named output files (name -> path). Skipped when a file is missing or too large,
+    or when the disk is nearly full; the cache is pruned to its size cap as it grows."""
+    global _written, _low_disk_logged
     if not enabled():
         return
     files = files or {}
@@ -190,6 +253,25 @@ def save(ns: str, key: str, value: Any, files: Optional[Mapping[str, Any]] = Non
     d = _entry_dir(ns, key)
     if (d / "value.pkl").exists():
         return
+    try:
+        if _free_bytes(root()) < min_free_bytes():
+            if not _low_disk_logged:
+                _low_disk_logged = True
+                logger.warning("cache: less than %.1f GB free, results are not cached", min_free_bytes() / 1024 ** 3)
+            return
+    except OSError:
+        return
+    nbytes = sum(Path(p).stat().st_size for p in files.values())
+    with _lock:
+        _written += nbytes + 4096
+        check = _written >= PRUNE_EVERY_BYTES
+        if check:
+            _written = 0
+    if check:
+        try:
+            prune()
+        except Exception as exc:
+            logger.debug("cache prune failed: %s", exc)
     try:
         d.parent.mkdir(parents=True, exist_ok=True)
         tmp = Path(tempfile.mkdtemp(prefix=".tmp_", dir=d.parent))
