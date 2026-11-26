@@ -66,6 +66,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         os.dup2(devnull, 1)
         os.close(devnull)
 
+    cpu_s = int(os.environ.get("AXFPGA_YOSYS_CPU_S", "0") or 0)
+    if cpu_s > 0:       # a Yosys run that spins (seen after ENOSPC) dies with SIGXCPU instead of blocking the suite
+        import resource
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu_s, cpu_s + 30))
+
     status = 0
     try:
         from pyosys import libyosys as ys

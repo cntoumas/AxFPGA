@@ -698,6 +698,7 @@ def main():
     parser.add_argument("--inner-jobs", type=int, default=INNER_JOBS,
                         help="Concurrent candidate evaluations inside one benchmark (1 = serial); results are identical")
     parser.add_argument("--no-cache", action="store_true", help="Do not read or write the content-hash cache (build/.cache)")
+    parser.add_argument("--nodsp", action="store_true", help="Synthesize every design with synth_xilinx -nodsp (LUT logic only)")
     parser.add_argument("--no-exact-fallback", action="store_true",
                         help="No design within the limits: keep the least-violating design that saves (AXFPGA_NO_EXACT_FALLBACK)")
     parser.add_argument("--merge", action="store_true",
@@ -712,7 +713,7 @@ def main():
     build_root = Path(args.build_dir).resolve()
     CONE_VARIANTS = tuple(v.strip() for v in args.cone_variants.split(",") if v.strip() in ("raw", "remapped")) or ("remapped",)
     budget_gb = args.mem_gb if args.mem_gb else _mem_total_gb() * 0.7
-    runs = [(False, out_dir, build_root)]      # DSP48E1 inference is always on
+    runs = [(args.nodsp, out_dir, build_root)]
 
     if args.no_cache:
         cache.disable()                 # inherited by the benchmark processes

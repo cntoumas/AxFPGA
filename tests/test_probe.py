@@ -72,7 +72,7 @@ def test_probe_round_trip(tmp_path):
 
 
 def test_cone_evaluator_uses_the_probe(tmp_path, monkeypatch):
-    monkeypatch.setattr(ConeEvaluator, "_cost", lambda self, v, tag: {"lcs": 4, "luts": 4, "dsps": 0, "carry4": 0,
+    monkeypatch.setattr(ConeEvaluator, "_cost", lambda self, v, tag, **_: {"lcs": 4, "luts": 4, "dsps": 0, "carry4": 0,
                                                                      "cost": 4, "depth": 1, "power_mw": 1.0})
     (tmp_path / "cone.v").write_text(CONE)
     (tmp_path / "lo.v").write_text(CONE.replace("assign lo = m[3:0];", "assign lo = {m[3:1], 1'b0};"))
@@ -98,3 +98,20 @@ def test_cone_cost_in_design_context(tmp_path):
     ev = ConeEvaluator(tmp_path / "cone.v", None, tmp_path / "ev", est, {"wce": 0.0}, probe=probe)
     assert blind.cost_scope == "cone" and ev.cost_scope == "design"
     assert ev.base["luts"] < blind.base["luts"]
+
+
+def test_search_cost_checks_dsp_mappings(tmp_path):
+    # the context timing is unchecked; the exact design's checked DSP use is where every candidate starts
+    calls = []
+
+    class Est(_Estimator):
+        def evaluate_netlist(self, netlist, top_module=None, verify=True, dsp_level="full", **_):
+            calls.append((verify, dsp_level))
+            return {"estimated_lcs": 4, "total_luts": 4, "dsps": 1, "carry4": 0, "logic_levels": 1,
+                    "synth_time_sec": 0.1, "dsp_packing": "multonly"}
+
+    ev = ConeEvaluator(tmp_path / "cone.v", None, tmp_path / "ev", Est(), {"wce": 0.0}, probe=_probe(tmp_path))
+    assert ev.cost_scope == "design"
+    assert calls[:2] == [(False, "full"), (True, "full")] and ev.dsp_level == "multonly"
+    assert ev._cost(tmp_path / "cone.v", "cand")["dsp_packing"] == "multonly"
+    assert calls[-1] == (True, "multonly")

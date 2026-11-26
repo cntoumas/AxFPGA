@@ -242,17 +242,21 @@ class ConeEvaluator(GoalMixin):
         # cost in context: the Cone synthesized inside the design (probe shell), so DSP absorption and
         # cross-boundary optimization count; the isolated Cone when no shell exists or the design is too slow
         self.context = probe if probe is not None and getattr(probe, "shell_v", None) else None
+        # DSP mappings are simulated against their source (Yosys can map DSP cascades wrong); candidates start
+        # from the DSP use the exact design maps correctly with, as in acceptance
+        self.dsp_level = "full"
         if self.context is not None:
             try:
-                self.base = self._cost(self.exact_v, "exact")
-                if self.base.get("synth_s", 0.0) > context_max_s():
-                    logger.info("design synthesis takes %.0f s: Cone cost measured on the isolated Cone", self.base["synth_s"])
+                timing = self._cost(self.exact_v, "exact", verify=False)
+                if timing.get("synth_s", 0.0) > context_max_s():
+                    logger.info("design synthesis takes %.0f s: Cone cost measured on the isolated Cone", timing["synth_s"])
                     self.context = None
             except Exception as exc:
                 logger.warning("cost in design context unavailable (%s): Cone cost measured on the isolated Cone", str(exc)[:200])
                 self.context = None
-        if self.context is None:
-            self.base = self._cost(self.exact_v, "exact")
+        self.base = self._cost(self.exact_v, "exact")
+        if self.base.get("dsp_packing") in ("full", "multonly", "nodsp"):
+            self.dsp_level = self.base["dsp_packing"]
         self.cost_scope = "design" if self.context is not None else "cone"
         self.base_cost = self.base["cost"]
         self.base_objectives = self.objectives(self.base)
@@ -269,7 +273,7 @@ class ConeEvaluator(GoalMixin):
     def _port(name: str) -> str:
         return name.lstrip("\\").strip()
 
-    def _cost(self, cand_v: Path, tag: str) -> Dict[str, Any]:
+    def _cost(self, cand_v: Path, tag: str, verify: bool = True) -> Dict[str, Any]:
         """Logic Cells, logic depth and activity power of one netlist after synth_xilinx."""
         mdir = self.work / "map"
         mdir.mkdir(exist_ok=True)
@@ -282,11 +286,11 @@ class ConeEvaluator(GoalMixin):
                 src.write_text(ctx.shell_v.read_text(errors="ignore") + "\n" + Path(cand_v).read_text(errors="ignore"))
             else:
                 src, top = Path(cand_v), self.top
-            # unchecked mapping for speed: every point that reaches the report is synthesized again with the check
-            c = self.estimator.evaluate_netlist(src, top_module=top, out_mapped_vlog=map_v, out_mapped_json=map_j, verify=False)
+            c = self.estimator.evaluate_netlist(src, top_module=top, out_mapped_vlog=map_v, out_mapped_json=map_j,
+                                                verify=verify, dsp_level=self.dsp_level)
             rec = {"lcs": c["estimated_lcs"], "luts": c["total_luts"], "dsps": c["dsps"], "carry4": c["carry4"],
                    "ffs": c.get("ffs", 0), "cost": cost(c), "depth": int(c.get("logic_levels") or 0),
-                   "power_mw": None, "synth_s": float(c.get("synth_time_sec") or 0.0)}
+                   "power_mw": None, "synth_s": float(c.get("synth_time_sec") or 0.0), "dsp_packing": c.get("dsp_packing")}
             try:
                 if ctx is not None:
                     kw = dict(ctx.sim_kw, vectors=self.design_power_vectors or ctx.vectors[:POWER_VECTORS])

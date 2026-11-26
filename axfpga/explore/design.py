@@ -85,7 +85,8 @@ class DesignEvaluator(GoalMixin):
                     want_power = self.metric == "power_mw" and self.power_vectors
                     uid = hashlib.sha1(f"{cand_v}{time.time_ns()}{threading.get_ident()}".encode()).hexdigest()[:10]
                     map_v, map_j = self.work / f"map_{uid}.v", self.work / f"map_{uid}.json"
-                    c = self.estimator.evaluate_netlist(Path(cand_v), top_module=self.top, verify=False,
+                    c = self.estimator.evaluate_netlist(Path(cand_v), top_module=self.top,
+                                                        dsp_level=self.base.get("dsp_packing") or "full",
                                                         out_mapped_vlog=map_v if want_power else None,
                                                         out_mapped_json=map_j if want_power else None)
                     rec.update(lcs=c["estimated_lcs"], luts=c["total_luts"], dsps=c["dsps"], carry4=c["carry4"],
