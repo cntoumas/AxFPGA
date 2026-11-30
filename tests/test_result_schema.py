@@ -43,3 +43,15 @@ def test_bad_tier_and_proof_status_rejected():
     r["formal"]["wce_bound"] = "MAYBE"
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate([r], SCHEMA, cls=jsonschema.Draft202012Validator)
+
+
+def test_two_signal_record_validates_and_bad_signal_kind_is_rejected():
+    r = _with_cert(ANCHOR[0])
+    r["signals"] = {"Y": {"kind": "output", "bound": 4.0, "metric": "WCE", "wce": 2.0, "med": 0.5, "mred_pct": 0.1,
+                          "er": 0.2, "pass": True},
+                    "out": {"kind": "fallback", "bound": None, "metric": "WCE", "wce": 9.0, "med": 1.0, "mred_pct": 0.3,
+                            "er": 0.4, "pass": None}}
+    jsonschema.validate([r], SCHEMA, cls=jsonschema.Draft202012Validator)
+    r["signals"]["Y"]["kind"] = "other"
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate([r], SCHEMA, cls=jsonschema.Draft202012Validator)

@@ -119,6 +119,25 @@
         "top": { "type": "string" },
         "device": { "type": "string" },
         "dsp_inference": { "type": "boolean", "description": "false when synthesized with -nodsp (Phase 4; absent in earlier results)" },
+        "signals": {
+          "type": "object",
+          "description": "Errors of every measured point (several relaxed signals only); fallback outputs have no bound.",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["kind", "bound", "metric", "wce", "med", "mred_pct", "er", "pass"],
+            "properties": {
+              "kind": { "enum": ["output", "internal", "fallback"] },
+              "bound": { "type": ["number", "null"] },
+              "metric": { "type": "string" },
+              "wce": { "type": "number" },
+              "med": { "type": "number" },
+              "mred_pct": { "type": "number" },
+              "er": { "type": "number" },
+              "pass": { "type": ["boolean", "null"] }
+            },
+            "additionalProperties": false
+          }
+        },
         "exploration": {
           "type": ["object", "null"],
           "description": "The search: one entry per pool of points (the joint Cone search, design-level techniques).",

@@ -105,3 +105,12 @@ def test_signal_of_another_cone_is_skipped_and_an_empty_check_is_an_error(tmp_pa
     m.write_text(json.dumps({"top_module": "c", "relaxed_signals": sigs[:1]}))
     with pytest.raises(ValueError, match="no relaxed signal is carried"):
         FormalWceVerifier(e, a, meta_json=m, timeout=60).verify()
+
+
+def test_wce_targets_skip_fallback_and_use_internal_cone_ports():
+    from axfpga.verifier import wce_targets
+    sigs = [{"wire": "y", "kind": "output", "bound": 4.0, "cone_output": "y"},
+            {"wire": "w", "kind": "internal", "internal": True, "bound": 3.0, "cone_ports": ["w"]},
+            {"wire": "r", "kind": "region", "internal": True, "bound": None},
+            {"wire": "out", "kind": "fallback", "bound": None}]
+    assert [(s["wire"], hint) for s, hint in wce_targets(sigs)] == [("y", "y"), ("w", "w")]

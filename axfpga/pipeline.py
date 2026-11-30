@@ -548,6 +548,18 @@ def _point_errors(d: "Prepared", exact_rows, rows, stream: str, vectors) -> Tupl
     return per, fails, recs, app0
 
 
+def _signals_record(d: "Prepared", m: Optional[Measurement]) -> Dict[str, Dict[str, Any]]:
+    """Errors of every measured point of the selected design (zero for the exact design)."""
+    out = {}
+    for x in d.signals:
+        e = (m.per_point.get(x.name) if m is not None else None) or {"wce": 0.0, "med": 0.0, "mred": 0.0, "er": 0.0}
+        failed = m is not None and any(v.startswith(f"{x.name}: ") for v in m.violations)
+        out[x.name] = {"kind": x.kind, "bound": x.bound, "metric": x.metric, "wce": float(e["wce"]),
+                       "med": round(float(e["med"]), 4), "mred_pct": round(float(e["mred"]) * 100.0, 4),
+                       "er": round(float(e["er"]), 4), "pass": None if x.kind == "fallback" else not failed}
+    return out
+
+
 def _multi_errs(d: "Prepared", per: Dict[str, Dict[str, float]]) -> Dict[str, float]:
     """The first bounded signal's errors under the usual keys, plus every point's and nerr."""
     first = bounded(d.signals)[0].name
@@ -758,6 +770,7 @@ def _report(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig, accepted: Opt
         "certification": certification_record(formal_ctrl, formal_wce, exact_design=fell_back,
                                               feedback=bool(d.meta.get("has_sequential_feedback"))),
         "sequential_feedback": d.meta.get("feedback_registers") or [],
+        **({"signals": _signals_record(d, None if fell_back else accepted.measured)} if d.multi else {}),
         "limits": {"wce": bench["bound"], "med": d.quality.med_limit,
                    "mred_pct": None if d.quality.mred_limit is None else d.quality.mred_limit * 100.0, "app": app["threshold"]},
         "quality": q_recs,
@@ -934,6 +947,8 @@ def _design_front(d: Prepared, fronts: List[Tuple[Dict[str, Any], List[Dict[str,
                 _reintegrate(d.bench, vdir, d.shell_v, d.cone_v, cone_a, top_v)
             res = acc.tools.synth(top_v, vdir / "approx_mapped.v", vdir / "approx_mapped.json")
             m = acc.tools.measure(top_v, f"front_{i}")
+            if m.per_point:
+                rec["signals"] = {k: {"wce": v["wce"], "med": round(v["med"], 4)} for k, v in m.per_point.items()}
             e = d.exact_res
             rec.update(luts=res["total_luts"], ffs=res["ffs"], dsps=res["dsps"], carry4=res["carry4"],
                        lcs=res["estimated_lcs"], saved_luts_pct=_pct_saved(e["total_luts"], res["total_luts"]),
@@ -1125,6 +1140,8 @@ def _front_with_champion(info: Dict[str, Any], a: Attempt, d: Prepared, e: Dict[
            "violations": list(a.measured.violations)[:3]}
     if res.get("power_mw") is not None:
         rec.update(power_mw=res["power_mw"], saved_power_pct=_pct_saved(e["power_mw"], res["power_mw"]))
+    if a.measured.per_point:
+        rec["signals"] = {k: {"wce": v["wce"], "med": round(v["med"], 4)} for k, v in a.measured.per_point.items()}
     same = [r for r in front if r.get("luts") == rec["luts"] and r.get("wce") == rec["wce"] and r.get("lcs") == rec["lcs"]]
     if same:
         same[0]["accepted"] = True

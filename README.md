@@ -69,6 +69,17 @@ module mac (
 | `axc_bound` | maximum error allowed on the relaxed signal |
 | `axc_metric` | the measure the bound applies to: `WCE`, `MED` or `ER` |
 
+Every relaxed signal is its own contract: its error is measured where it is declared and checked against its own
+bound, and a design is accepted only when all hold. All Cones of a design are searched together.
+
+- **Internal wires.** `axc_relax` with `axc_bound` on an internal wire measures the error at that wire. The top
+  outputs it reaches need no annotation: unannotated ones become fallback outputs, whose errors are reported without a
+  bound. Only the wire's own fan-in is approximated; the logic after it stays exact. An `axc_precise` output always
+  wins. `axc_relax` without a bound on an internal wire only widens the relaxed region.
+- **`--bound`** replaces the bound only when the design has exactly one bounded signal.
+- **Results** list every measured point under `signals`; the search ranks points by the worst error divided by its
+  bound.
+
 ## Install
 
 Requirements: Python 3.12, [uv](https://docs.astral.sh/uv/), Icarus Verilog (`iverilog`, `vvp`).

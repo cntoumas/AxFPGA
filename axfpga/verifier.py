@@ -9,7 +9,7 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from pyosys import libyosys as ys
 
@@ -327,6 +327,22 @@ class FormalControlVerifier:
         return cex
 
 
+def wce_targets(signals: List[Dict[str, Any]]) -> List[Tuple[Dict[str, Any], Optional[str]]]:
+    """(signal, Cone port hint) of every bounded signal a WCE proof covers; fallback outputs and regions never."""
+    out = []
+    for sig in signals:
+        kind = sig.get("kind") or ("region" if sig.get("internal") else "output")
+        if kind in ("fallback", "region") or sig.get("bound") is None and kind == "internal":
+            continue
+        if kind == "internal":
+            if not sig.get("cone_ports"):
+                continue                       # read in the shell, not a Cone port: no combinational proof
+            out.append((sig, sig["cone_ports"][0]))
+        else:
+            out.append((sig, sig.get("cone_output")))
+    return out
+
+
 class FormalWceVerifier:
     """Proves combinational Worst-Case Error (WCE) bounds |Y_exact - Y_approx| <= bound via Yosys SAT."""
 
@@ -456,10 +472,7 @@ class FormalWceVerifier:
 
         if not self.target_signals:
             raise ValueError("FormalWceVerifier: no relaxed signal to check (meta_json has no relaxed_signals)")
-        for idx, sig in enumerate(self.target_signals):
-            if sig.get("internal"):
-                continue                       # an internal relaxed wire has no bound of its own
-            hint = sig.get("cone_output")      # the extractor's own record of which cone port carries the relaxed wire
+        for idx, (sig, hint) in enumerate(wce_targets(self.target_signals)):
             if hint and hint not in out_map:
                 continue                       # this relaxed wire is carried by another cone: not this cone's bound
             wire_name = hint if hint in out_map else match_cone_output(sig.get("wire", ""), list(out_map))
