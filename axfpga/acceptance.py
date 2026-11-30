@@ -80,6 +80,7 @@ class Measurement:
     violations: List[str]
     quality: List[Dict[str, Any]]
     outputs: Any = None
+    per_point: Dict[str, Dict[str, float]] = field(default_factory=dict)
 
 
 @dataclass

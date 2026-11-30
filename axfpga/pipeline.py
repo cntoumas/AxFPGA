@@ -34,7 +34,12 @@ from axfpga.parallel import yosys_serialized
 from axfpga.ppg_pruner import PpgPruner
 from axfpga.ports import resolve_clock_reset
 from axfpga.quality import QualitySpec, make_evaluator, power_cap
+from axfpga.quality.stimulus import SEED_TUNING
 from axfpga.quality.attrs import WireQuality
+from axfpga.quality.formats import NumberFormat
+from axfpga.quality.metrics import error_stats as decoded_error_stats
+from axfpga.expose import expose_cone_ports, expose_wires, port_name
+from axfpga.signals import _single, bounded, flat_errors, signals_from_meta
 from axfpga.reintegrator import Reintegrator
 from axfpga.verifier import FormalControlVerifier, FormalWceVerifier, MiterVerifier
 
@@ -384,6 +389,12 @@ class Prepared:
     sim_kw: Dict[str, Any]
     skip: int
     exact_sim: Dict[str, Any]
+    signals: List[Any] = field(default_factory=list)       # RelaxedSignal list when several points are measured
+    evaluators: Dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def multi(self) -> bool:
+        return bool(self.signals)
 
     @property
     def top(self) -> str:
@@ -463,15 +474,25 @@ def _prepare(spec: DesignSpec, estimator: FpgaEstimator, cfg: RunConfig, work_di
         logger.warning("No safe cells extracted for %s (status: %s)", top_mod, meta.get("status"))
 
     ports = _with_meta_ports(ports, meta, bench["clock"], bench["reset"], bench["reset_active_low"])
-    if evaluator is None:
-        evaluator = _quality_evaluator(spec, bench, meta, ports)
-    quality = _resolve_quality(evaluator, bench)
+    signals = signals_from_meta(meta) if bench["annotated"] else []
+    signals = [] if not signals or _single(signals) else signals
+    evaluators: Dict[str, Any] = {}
+    if signals:
+        evaluators = _quality_evaluators(spec, bench, meta, ports, signals)
+        evaluator = evaluator or stimulus_owner(evaluators)
+        quality = evaluator.quality
+    else:
+        if evaluator is None:
+            evaluator = _quality_evaluator(spec, bench, meta, ports)
+        quality = _resolve_quality(evaluator, bench)
     vectors, ctx = evaluator.build_stimulus(spec.id)
-    sim_kw = dict(top=top_mod, inputs=ports["inputs"], outputs=ports["outputs"], work_dir=app_dir,
+    extra = [(port_name(x.name), x.width) for x in signals if x.kind == "internal"]
+    sim_kw = dict(top=top_mod, inputs=ports["inputs"], outputs=list(ports["outputs"]) + extra, work_dir=app_dir,
                   clk=ports["clk"], rst=ports["rst"], rst_active_low=ports["rst_active_low"])
 
     def exact_reference() -> Dict[str, Any]:
-        norm = _normalize_rtl(exact_top_v, top_mod, app_dir / "exact_norm.v")
+        src = _sim_copy(signals, None, top_mod, exact_top_v, app_dir, "exact")
+        norm = _normalize_rtl(src, top_mod, app_dir / "exact_norm.v")
         return run_vector_sim([norm], vectors=vectors, tag="app_exact", **sim_kw)
 
     f_sim = pre.submit(exact_reference) if cfg.jobs > 1 else None
@@ -486,7 +507,51 @@ def _prepare(spec: DesignSpec, estimator: FpgaEstimator, cfg: RunConfig, work_di
                     cone_meta=meta_json if meta_json.exists() else None, meta=meta, has_cone=has_cone,
                     through=meta.get("through_registers") if through else None, ports=ports, evaluator=evaluator,
                     quality=quality, vectors=vectors, ctx=ctx, sim_kw=sim_kw, skip=16 if ports["clk"] else 0,
-                    exact_sim=exact_sim)
+                    exact_sim=exact_sim, signals=signals, evaluators=evaluators)
+
+
+def _sim_copy(signals: List[Any], cone_module: Optional[str], top: str, top_v: Path, out_dir: Path, tag: str) -> Path:
+    """Simulation-only copy with every measured internal wire as a top output; top_v itself when there is none."""
+    internal = [x for x in signals if x.kind == "internal"]
+    if not internal:
+        return Path(top_v)
+    v = Path(top_v)
+    ports = {x.name: x.cone_ports[0] for x in internal if x.cone_ports}
+    names = {x.name: x.name for x in internal if not x.cone_ports}
+    if ports and cone_module and re.search(rf"\b{re.escape(cone_module)}\b", v.read_text(errors="ignore")):
+        v = expose_cone_ports(v, top, cone_module, ports, Path(out_dir) / f"{tag}_ports.v")
+    else:
+        names.update({k: k for k in ports})
+    if names:
+        v = expose_wires(v, top, names, Path(out_dir) / f"{tag}_names.v")
+    return v
+
+
+def _point_errors(d: "Prepared", exact_rows, rows, stream: str, vectors) -> Tuple[Dict[str, Dict[str, float]], List[str],
+                                                                                 List[Dict[str, Any]], Dict[str, Any]]:
+    """Per-point errors, prefixed violations, constraint records and the first signal's application metric."""
+    per, fails, recs, app0 = {}, [], [], None
+    for x in d.signals:
+        key = port_name(x.name) if x.kind == "internal" else x.name
+        ev = d.evaluators.get(x.name)
+        if ev is None:
+            fmt = NumberFormat("u").bind(x.width, key)
+            per[x.name] = decoded_error_stats(fmt, exact_rows, rows, key, d.skip)
+            continue
+        errs = ev.error_stats(d.spec.id, exact_rows, rows, key, d.skip)
+        app = ev.app_metrics_for(stream, vectors, exact_rows, rows, d.skip)
+        f, r = ev.quality.evaluate(errs, None, app)
+        per[x.name] = errs
+        fails += [f"{x.name}: {m}" for m in f]
+        recs += [dict(rr, signal=x.name) for rr in r]
+        app0 = app0 or app
+    return per, fails, recs, app0
+
+
+def _multi_errs(d: "Prepared", per: Dict[str, Dict[str, float]]) -> Dict[str, float]:
+    """The first bounded signal's errors under the usual keys, plus every point's and nerr."""
+    first = bounded(d.signals)[0].name
+    return {**per[first], **flat_errors(per, d.signals)}
 
 
 def _power_vectors(d: Prepared) -> List[Dict[str, int]]:
@@ -521,8 +586,12 @@ def _tools(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig) -> Tools:
         return res.get("control_integrity") == "PASSED"
 
     def measure(top_v: Path, key: str) -> Measurement:
-        norm = _normalize_rtl(top_v, d.top, d.app_dir / f"approx_norm_{key}.v")
+        src = _sim_copy(d.signals, d.meta.get("submodule_module"), d.top, top_v, d.app_dir, f"approx_{key}")
+        norm = _normalize_rtl(src, d.top, d.app_dir / f"approx_norm_{key}.v")
         out = run_vector_sim([norm], vectors=d.vectors, tag=f"app_approx_{key}", **d.sim_kw)["outputs"]
+        if d.multi:
+            per, fails, recs, app = _point_errors(d, d.exact_sim["outputs"], out, SEED_TUNING, d.vectors)
+            return Measurement(_multi_errs(d, per), app, fails, recs, out, per_point=per)
         errs = ev.error_stats(d.spec.id, d.exact_sim["outputs"], out, wire, d.skip)
         app = ev.app_metrics(d.spec.id, d.vectors, d.exact_sim["outputs"], out, relax_wire=wire, skip=d.skip)
         fails, recs = d.quality.evaluate(errs, None, app)
@@ -531,6 +600,13 @@ def _tools(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig) -> Tools:
     def heldout(top_v: Path, sim_out: Any, key: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
         if not hasattr(ev, "build_heldout"):
             return None, "evaluator provides no held-out stream"
+        if d.multi:
+            try:
+                h = _heldout_multi(d, top_v, sim_out, key, ho_cache)
+            except Exception as exc:
+                logger.warning("Held-out gate failed: %s", exc)
+                return None, f"held-out gate could not be evaluated: {exc}"[:300]
+            return (h, None) if h is not None else (None, "evaluator provides no held-out stream")
         try:
             h = _heldout(ev, d.quality, d.spec.id, wire, d.skip, d.vectors, d.exact_sim["outputs"], sim_out,
                          d.app_dir / "exact_norm.v", top_v, d.top, d.sim_kw, cache=ho_cache, tag=f"heldout_{key}")
@@ -1074,6 +1150,8 @@ def _quality_evaluators(spec: DesignSpec, bench: Dict[str, Any], meta: Dict[str,
                                      has_clock=bool(ports["clk"]), base_dir=Path(bench["files"][0]).resolve().parent,
                                      search_dirs=[*spec.search_dirs], default_samples=spec.samples, signed=spec.signed,
                                      quality=wq.quality, signals=names)
+        if out[s.name]._quality is None:
+            out[s.name]._quality = QualitySpec.legacy(s.bound, s.metric, None, None)
     return out
 
 
@@ -1120,6 +1198,38 @@ def _heldout(evaluator: Any, quality: QualitySpec, bench_id: str, wire: str, ski
     return {"samples": len(hv), "note": hctx.get("note", ""),
             "errors": {"wce": errs["wce"], "med": round(errs["med"], 4), "mred_pct": round(errs["mred"] * 100.0, 4),
                        "er": round(errs["er"], 4)},
+            "quality": recs, "app": app, "within_limits": not fails, "violations": fails}
+
+
+def _heldout_multi(d: Prepared, top_v: Path, sim_out: Any, key: str, cache: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Held-out stream of the stimulus owner, every measured point checked against its own constraints."""
+    lock = cache.setdefault("_lock", threading.Lock())
+    with lock:
+        if "built" not in cache:
+            cache["built"] = d.evaluator.build_heldout(d.spec.id)
+    built = cache["built"]
+    if built is None:
+        return None
+    hv, hctx = built
+    if hv == d.vectors:
+        h_exact, h_approx = d.exact_sim["outputs"], sim_out
+    else:
+        with lock:
+            if "exact" not in cache:
+                cache["exact"] = run_vector_sim([d.app_dir / "exact_norm.v"], vectors=hv, tag="heldout_exact",
+                                                **d.sim_kw)["outputs"]
+        h_exact = cache["exact"]
+        src = _sim_copy(d.signals, d.meta.get("submodule_module"), d.top, top_v, d.app_dir, f"heldout_{key}")
+        norm = _normalize_rtl(src, d.top, d.app_dir / f"heldout_{key}_approx_norm.v")
+        h_approx = run_vector_sim([norm], vectors=hv, tag=f"heldout_{key}_approx", **d.sim_kw)["outputs"]
+    per, fails, recs, app = _point_errors(d, h_exact, h_approx, "heldout", hv)
+    errs = _multi_errs(d, per)
+    if app is not None:
+        app["note"], app["samples"] = hctx.get("note", ""), len(hv)
+    rounded = {n: {"wce": e["wce"], "med": round(e["med"], 4), "mred_pct": round(e["mred"] * 100.0, 4),
+                   "er": round(e["er"], 4)} for n, e in per.items()}
+    return {"samples": len(hv), "note": hctx.get("note", ""),
+            "errors": rounded[bounded(d.signals)[0].name], "signals": rounded, "nerr": errs["nerr"],
             "quality": recs, "app": app, "within_limits": not fails, "violations": fails}
 
 
