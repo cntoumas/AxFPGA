@@ -19,6 +19,7 @@ from axfpga.cone_extractor import ConeExtractor
 from axfpga.estimator import FpgaEstimator
 from axfpga.pipeline import DesignSpec, _top_ports, run_design
 from axfpga.sdc_generator import SdcGenerator
+from axfpga.signals import bounded, signals_from_meta
 
 logger = logging.getLogger("axc_flow")
 
@@ -97,28 +98,25 @@ class AxcFlow:
             return summary
         shutil.rmtree(scan_dir, ignore_errors=True)
 
-        bounds = [float(s["bound"]) for s in relaxed if s.get("bound") is not None]
+        signals = signals_from_meta(scan)
+        own = [x for x in signals if x.kind in ("output", "internal")]
         if self.override_bound is not None:
-            bound = self.override_bound
-        elif len(bounds) == len(relaxed):
-            bound = min(bounds)          # most restrictive of several relaxed signals
-        else:
-            missing = [s.get("wire") for s in relaxed if s.get("bound") is None]
+            if len(own) != 1:
+                raise ValueError("--bound needs exactly one bounded signal")
+            own[0].bound = self.override_bound
+        missing = [x.name for x in own if x.kind == "output" and x.bound is None]
+        if missing:
             raise ValueError(f"(* axc_relax *) signal(s) {missing} have no axc_bound; annotate them or pass --bound")
-        wire = relaxed[0]["wire"]
-        if len(relaxed) > 1:
-            logger.warning("%d relaxed signals; error statistics are measured on %s", len(relaxed), wire)
-        metric = str(relaxed[0].get("metric") or "WCE").upper()
-
-        ports = _top_ports(self.input_files, top, meta=scan)
-        width = dict(ports["outputs"]).get(wire)
-        if width is None:
-            summary = {"flow_status": "STOPPED", "top_module": top, "elapsed_seconds": round(time.time() - start, 2),
-                       "reason": f"relaxed signal {wire!r} is not an output port of {top}; error statistics need a top output"}
+        measured = bounded(signals)
+        if not measured:
+            summary = {"flow_status": "STOPPED", "top_module": top, "reason": "NO_BOUNDED_SIGNAL",
+                       "elapsed_seconds": round(time.time() - start, 2)}
             (self.output_dir / "flow_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
             return summary
+        first = measured[0]
+        wire, bound, metric = first.name, float(first.bound), str(first.metric or "WCE").upper()
         spec = DesignSpec(id=top, top=top, files=self.input_files, relax_wire=wire, bound=bound, metric=metric,
-                          annotated=True, med_limit=None, mred_limit=None, samples=max(self.sim_samples, 64),
+                          signals=signals, annotated=True, med_limit=None, mred_limit=None, samples=max(self.sim_samples, 64),
                           signed=self._is_signed(self.input_files, wire), stimulus=self.stimulus, plugin=self.plugin,
                           seed=self.seed)
         work = self.output_dir / "work"

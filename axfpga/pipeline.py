@@ -84,6 +84,7 @@ class DesignSpec:
                               # error is still measured on relax_wire
     through_registers: bool = True    # arithmetic behind internal registers may be approximated when the run
                               # asks for it (RunConfig.through_registers)
+    signals: Optional[List[Any]] = None   # RelaxedSignal list of annotated sources; relax_wire/bound: the first bounded
     annotated: bool = False   # sources already carry (* axc_relax *) / (* axc_precise *); do not insert attributes.
                               # bound/metric then override the attribute values in the Cone metadata.
 
@@ -452,9 +453,9 @@ def _prepare(spec: DesignSpec, estimator: FpgaEstimator, cfg: RunConfig, work_di
         through = True
         meta = extract(True)
     logger.info("Cone extraction status: %s | Safe cells: %d", meta.get("status"), len(meta.get("safe_cells", [])))
-    if bench["annotated"] and meta.get("relaxed_signals"):
-        for sig in meta["relaxed_signals"]:      # the spec (attribute or --bound) is the single source of the budget
-            sig["bound"] = bench["bound"]
+    measured = [s for s in meta.get("relaxed_signals") or [] if s.get("kind") in ("output", "internal")]
+    if bench["annotated"] and len(measured) == 1:
+        measured[0]["bound"] = bench["bound"]    # the spec (attribute or --bound) is the single source of the budget
         meta_json.write_text(json.dumps(meta, indent=2), encoding="utf-8")
     has_cone = (cone_v.exists() and len(meta.get("safe_cells", [])) > 0
                 and meta.get("status") not in ("NO_RELAX_SIGNALS", "TAINTED_EMPTY_SAFE_SET"))
