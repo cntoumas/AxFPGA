@@ -207,6 +207,7 @@ class ConeExtractor:
         attr_lsb_id = ys.IdString(r"\axc_lsb_width")
 
         port_meta: Dict[str, Any] = {}
+        default_precise: Dict[str, Set[Tuple[str, int]]] = {}
         for wname_id, wire in top.wires_.items():
             wname = wname_id.str()
             raw_attrs = self._collect_axc_attrs(wire)
@@ -261,6 +262,11 @@ class ConeExtractor:
                     sig_meta["reserved"] = dict(wq.reserved)
                     if wq.wce_bound is not None:
                         sig_meta["bound"] = wq.wce_bound
+                if sig_meta.get("internal"):
+                    sig_meta["kind"] = "internal" if sig_meta.get("bound") is not None else "region"
+                else:
+                    sig_meta["kind"] = "output"
+                sig_meta["instances"] = [sig_meta["wire"]]
                 relaxed_signals_meta.append(sig_meta)
 
                 if self.decompose_operators and lsb_w < wire.width:
@@ -284,8 +290,11 @@ class ConeExtractor:
                 port_meta.setdefault("dont_care", []).append(wname.lstrip("\\"))
             elif wire.port_output and not has_relax:
                 # Unannotated primary outputs default to precise
+                default_precise[wname] = {dsu.find((wname, i)) for i in range(wire.width)}
                 for i in range(wire.width):
                     precise_seeds.add(dsu.find((wname, i)))
+
+        self._fallback_outputs(top, dsu, cell_inputs, cell_outputs, relaxed_signals_meta, default_precise, precise_seeds)
 
         changed = True
         while changed:
@@ -527,8 +536,28 @@ class ConeExtractor:
                 "feedback_registers": comp_feedback_regs,
             }
 
-        # 11. Partition via submod pass
-        ys.run_pass("submod; opt_clean", self.design)
+        # 11. Partition via submod pass; a measured internal wire is forced to a Cone port by a temporary top output
+        measured = [m for m in relaxed_signals_meta if m.get("kind") == "internal"]
+        tmp_ports = []
+        for m in measured:
+            w = top.wire(ys.IdString("\\" + m["wire"]))
+            if w is None:
+                continue
+            t = top.addWire(top.uniquify(ys.IdString("\\axc_meas")), w.width)
+            t.port_output = True
+            top.connect(ys.SigSpec(t), ys.SigSpec(w))
+            tmp_ports.append(t.name.str())
+            for i in range(w.width):
+                dsu.union((t.name.str(), i), (w.name.str(), i))
+        if tmp_ports:
+            top.fixup_ports()
+        ys.run_pass("submod", self.design)
+        if tmp_ports:
+            top = self.design.top_module()
+            for n in tmp_ports:
+                top.wire(ys.IdString(n)).port_output = False
+            top.fixup_ports()
+        ys.run_pass("opt_clean", self.design)
 
         modules_after = set(m.str() for m in self.design.modules_.keys())
         new_modules = modules_after - modules_before
@@ -614,6 +643,20 @@ class ConeExtractor:
                 if len(same_width) == 1:          # an ambiguous cone is left to the verifier's name matching
                     sig_meta.setdefault("cone_output", same_width[0]["name"])
                     break
+
+        for m in measured:
+            want = [dsu.find(("\\" + m["wire"], i)) for i in range(m["width"])]
+            m["cone_ports"] = []
+            for cell in top.cells_.values():
+                if cell.type.str() not in new_modules:
+                    continue
+                for pid, sig in cell.connections().items():
+                    got = [dsu.find((b.wire.name.str(), b.offset)) if b.wire else None for b in sig.bits()]
+                    if got == want:
+                        m["cone_ports"].append(pid.str().lstrip("\\"))
+                        break
+            if not m["cone_ports"]:
+                raise RuntimeError(f"measured wire {m['wire']!r} is not a port of the Cone")
 
         # 12. Write output files if requested
         result_files: Dict[str, str] = {}
@@ -797,6 +840,30 @@ class ConeExtractor:
                 raise ValueError(f"two inputs carry axc_reset ('{port_meta['reset']}','{name}')")
             port_meta["reset"] = name
             port_meta["reset_active_low"] = roles["reset"] == "low"
+
+    @staticmethod
+    def _fallback_outputs(top, dsu, cell_inputs, cell_outputs, relaxed_signals_meta, default_precise, precise_seeds) -> None:
+        """Unannotated outputs reached by a bounded internal wire stop being precise; only the wire's fan-in is relaxed."""
+        readers: Dict[Tuple[str, int], List[str]] = {}
+        for c, ins in cell_inputs.items():
+            for b in ins:
+                readers.setdefault(b, []).append(c)
+        for sig in [s for s in relaxed_signals_meta if s.get("kind") == "internal"]:
+            frontier = {dsu.find(("\\" + sig["wire"], i)) for i in range(sig["width"])}
+            seen: Set[Tuple[str, int]] = set()
+            while frontier:
+                b = frontier.pop()
+                if b in seen:
+                    continue
+                seen.add(b)
+                for c in readers.get(b, []):
+                    frontier |= cell_outputs[c] - seen
+            for out, bits in default_precise.items():
+                if bits & seen and not any(s["wire"] == out.lstrip("\\") for s in relaxed_signals_meta):
+                    precise_seeds.difference_update(bits)
+                    relaxed_signals_meta.append({"wire": out.lstrip("\\"), "width": len(bits), "metric": "WCE",
+                                                 "bound": None, "lsb_width": len(bits), "kind": "fallback",
+                                                 "instances": [out.lstrip("\\")]})
 
     def _find_connected_components(
         self,
