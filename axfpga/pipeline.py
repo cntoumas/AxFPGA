@@ -878,6 +878,7 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
             cev = ConeEvaluator(d.cone_v, d.cone_meta, ex_dir / "main" / "cone", cone_estimator, limits, probe=probe,
                                 design_power_vectors=_power_vectors(d) if cfg.goal == "power_wce" else None)
             cev.configure(cfg.goal, primary, cfg.depth_slack)
+            cev.parts = int(d.meta.get("parts") or 1)
             if cev.cost_scope == "design":
                 cev.gate_ref = figures(d.exact_res)         # in-context costs compare with the real exact design
             summary, rows = explore_cone(cev, d.cone_v, d.cone_meta, ex_dir / "main", cfg, float(bench["bound"]), primary)

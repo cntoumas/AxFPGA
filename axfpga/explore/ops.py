@@ -57,7 +57,7 @@ def _wire_driven_bits(module) -> set:
     return out
 
 
-def list_sites(module, out_wire: Optional[str] = None) -> List[Dict[str, Any]]:
+def list_sites(module, out_wire: Optional[str] = None, max_wire_sites: int = MAX_WIRE_SITES) -> List[Dict[str, Any]]:
     """Arithmetic, wire and output sites of the cone."""
     sites = []
     for s in core.list_sites(module, out_wire):
@@ -94,7 +94,7 @@ def list_sites(module, out_wire: Optional[str] = None) -> List[Dict[str, Any]]:
                       "max_k": w.width - 1, "weight": w.width * fan, "fanout": fan, "port": bool(w.port_input),
                       "ops": ["wire"]})
     wires.sort(key=lambda s: (-s["weight"], s["id"]))
-    return sites + wires[:MAX_WIRE_SITES]
+    return sites + wires[:max_wire_sites]
 
 
 def _subst_reads(module, wire, k: int, value: int) -> None:
@@ -308,7 +308,7 @@ def run_batch(spec: Dict[str, Any]) -> Dict[str, Any]:
     result: Dict[str, Any] = {"sites": [], "written": {}, "errors": {}}
     if spec.get("list_sites"):
         _, m = core.load(spec["cone"], spec.get("module"))
-        result["sites"] = list_sites(m, spec.get("out_wire"))
+        result["sites"] = list_sites(m, spec.get("out_wire"), int(spec.get("max_wire_sites", MAX_WIRE_SITES)))
     for name, genome in spec.get("genomes", {}).items():
         try:
             d, m = core.load(spec["cone"], spec.get("module"))

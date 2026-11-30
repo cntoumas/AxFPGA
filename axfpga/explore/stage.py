@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from axfpga.config import RunConfig
 from axfpga.explore import lutnet
 from axfpga.explore.evaluate import WCE_GOALS
+from axfpga.explore.ops import MAX_WIRE_SITES
 from axfpga.explore.search import SLIM_KEYS, Exploration, front_hypervolume, front_of
 from axfpga.explore.techniques import CatalogTechnique, JointTechnique, LutTechnique, Technique
 
@@ -25,6 +26,9 @@ CATALOG_FAMILIES = {
 }
 GOAL_ORDER = {"area": (0, 1, 2), "power": (1, 0, 2), "timing": (2, 0, 1)}      # objective indices, most important first
 WCE_ORDER = {g: (0, 1, 2) for g in WCE_GOALS}         # (metric, primary error, 0)
+
+MAX_JOINT_SITES = 40                     # joint genome sites per merged Cone part
+
 
 
 def goal_order(goal: str) -> Dict[str, Tuple[int, ...]]:
@@ -42,11 +46,11 @@ def goal_key(row: Dict[str, Any], goal: str, primary: str = "wce") -> Tuple[Any,
     return tuple(o[i] for i in {**GOAL_ORDER, **WCE_ORDER}[goal]) + ((row.get("errors") or {}).get(primary, 0.0), str(row.get("id", "")))
 
 
-def list_cone_sites(cone_v: Path, module: str, out_wire: Optional[str], work: Path) -> List[Dict[str, Any]]:
+def list_cone_sites(cone_v: Path, module: str, out_wire: Optional[str], work: Path, parts: int = 1) -> List[Dict[str, Any]]:
     work.mkdir(parents=True, exist_ok=True)
     sp, rp = work / "sites_spec.json", work / "sites.json"
     sp.write_text(json.dumps({"cone": str(cone_v), "module": module, "out_wire": out_wire, "list_sites": True,
-                              "genomes": {}, "out_dir": str(work)}))
+                              "max_wire_sites": MAX_WIRE_SITES * parts, "genomes": {}, "out_dir": str(work)}))
     proc = subprocess.run([sys.executable, "-m", "axfpga.explore.ops", str(sp), str(rp)], capture_output=True, text=True,
                           timeout=900)
     if proc.returncode != 0 or not rp.exists():
@@ -57,11 +61,11 @@ def list_cone_sites(cone_v: Path, module: str, out_wire: Optional[str], work: Pa
 def joint_technique(ev: Any, work: Path, only: Optional[Sequence[str]] = None) -> Optional[JointTechnique]:
     """The joint per-site genome of the Cone; None when it has no Site."""
     try:
-        sites = list_cone_sites(ev.exact_v, ev.top, ev.rel, work / "sites")
+        sites = list_cone_sites(ev.exact_v, ev.top, ev.rel, work / "sites", parts=getattr(ev, "parts", 1))
     except Exception as exc:
         logger.warning("site listing failed: %s", exc)
         return None
-    t = JointTechnique(sites, ev.exact_v, ev.top, ev.rel, only=only)
+    t = JointTechnique(sites, ev.exact_v, ev.top, ev.rel, max_sites=MAX_JOINT_SITES * getattr(ev, "parts", 1), only=only)
     return t if t.genes else None
 
 

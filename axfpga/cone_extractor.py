@@ -436,12 +436,10 @@ class ConeExtractor:
             dsu=dsu,
             relaxed_signals_meta=relaxed_signals_meta,
         )
-        merged = any(m.get("internal") for m in relaxed_signals_meta)
-        if merged and len(components) > 1:
-            components = [set(c_safe)]          # internal relaxed wires: one Cone holding every instance
-        elif len(components) > 1:
-            logger.warning("%d relaxed signals in %d disjoint Cones: only the first Cone is searched and the error is "
-                           "measured on one signal", len(relaxed_signals_meta), len(components))
+        parts = len(components)
+        merged = parts > 1
+        if merged:
+            components = [set(c_safe)]          # every relaxed signal is measured: one Cone holds every part
         logger.info(
             "Partitioned %d safe cells into %d disjoint connected component(s)",
             len(c_safe), len(components)
@@ -699,6 +697,7 @@ class ConeExtractor:
             "submodule_inputs": cones_meta[0]["submodule_inputs"] if cones_meta else [],
             "submodule_outputs": cones_meta[0]["submodule_outputs"] if cones_meta else [],
             "cones": cones_meta,
+            "parts": parts,
             "has_sequential_feedback": has_any_feedback,
             "feedback_registers": sorted(list(set(all_feedback_regs))),
             "files": result_files,

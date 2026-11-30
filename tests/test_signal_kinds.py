@@ -84,3 +84,32 @@ def test_measured_wire_is_cone_port(tmp_path):
     w = next(s for s in meta["relaxed_signals"] if s["kind"] == "internal")
     outs = parse_cone_interface(tmp_path / "c.v")["outputs"]
     assert w["cone_ports"][0] in outs
+
+
+SPLIT = """module tab_lut(input [8:0] i, output [7:0] o);
+  assign o = i[7:0] ^ 8'h5a;
+endmodule
+module f(input [7:0] a, input [7:0] b, input [7:0] c, input [7:0] d, (* axc_relax, axc_bound = 4 *) output [23:0] y);
+  wire [7:0] t;
+  tab_lut u(.i(a + b), .o(t));
+  assign y = {t, c * d};
+endmodule
+"""
+
+TWO_OUT = """module f(input [7:0] a, input [7:0] b, input [7:0] c, input [7:0] d,
+                (* axc_relax, axc_bound = 4 *) output [8:0] y, (* axc_relax, axc_bound = 9 *) output [15:0] z);
+  assign y = a + b;
+  assign z = c * d;
+endmodule
+"""
+
+
+def test_two_relaxed_outputs_share_one_cone(tmp_path):
+    meta = extract(tmp_path, TWO_OUT)
+    assert len(meta["cones"]) == 1 and meta["parts"] == 2
+    assert "$add" in meta["cell_types"] and "$mul" in meta["cell_types"]
+
+
+def test_single_signal_split_by_a_table_is_one_cone(tmp_path):
+    meta = extract(tmp_path, SPLIT)
+    assert len(meta["cones"]) == 1 and meta["parts"] == 2
