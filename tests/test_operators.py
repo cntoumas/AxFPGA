@@ -241,3 +241,45 @@ def test_fanin_hash_detects_a_change_in_a_precise_cone(tmp_path):
     c = tmp_path / "c.v"
     c.write_text("module m(input [3:0] z, input [3:0] x, output [3:0] p); wire [3:0] t = x; assign p = t + z; endmodule\n")
     assert fanin_hashes(str(a), "m", ["p"]) == fanin_hashes(str(c), "m", ["p"])      # names and order do not matter
+
+
+CMP_SHIFT = """module mix(a, b, s, lt, sl, sr, ng);
+  input [11:0] a;
+  input [11:0] b;
+  input [2:0] s;
+  output lt;
+  output [15:0] sl;
+  output [11:0] sr;
+  output [12:0] ng;
+  assign lt = a < b;
+  assign sl = a << s;
+  assign sr = a >> s;
+  assign ng = -a;
+endmodule
+"""
+
+
+def test_comparator_shift_and_negation_are_sites(tmp_path):
+    cone = _cone(tmp_path, CMP_SHIFT, "mix")
+    kinds = sorted(s["kind"] for s in _run(tmp_path, cone, "mix", "lt", {}, sites=True)["sites"] if s["kind"] != "out")
+    assert kinds == ["cmp", "neg", "shl", "shr"]
+
+
+@needs_tools
+@pytest.mark.parametrize("kind, out, width, model", [
+    ("cmp", "lt", 1, lambda a, b, s, m: int((a & m) < (b & m))),
+    ("shl", "sl", 16, lambda a, b, s, m: ((a & m) << s) & 0xFFFF),
+    ("shr", "sr", 12, lambda a, b, s, m: (a & m) >> s),
+    ("neg", "ng", 13, lambda a, b, s, m: (-(a & m)) & 0x1FFF),
+])
+def test_operand_truncation_of_new_sites_matches_model(tmp_path, kind, out, width, model):
+    cone = _cone(tmp_path, CMP_SHIFT, "mix")
+    sid = next(s["id"] for s in _run(tmp_path, cone, "mix", out, {}, sites=True)["sites"] if s["kind"] == kind)
+    k = 3
+    r = _run(tmp_path, cone, "mix", out, {"g": {sid: {"k": k, "comp": "zero"}}})
+    assert not r["errors"]
+    rnd = random.Random(4)
+    vecs = [{"a": rnd.getrandbits(12), "b": rnd.getrandbits(12), "s": rnd.getrandbits(3)} for _ in range(300)]
+    got = _simulate(tmp_path, r["written"]["g"], "mix", {"a": 12, "b": 12, "s": 3}, out, width, vecs, kind)
+    m = ~((1 << k) - 1)
+    assert got == [model(v["a"], v["b"], v["s"], m) for v in vecs]

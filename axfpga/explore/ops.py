@@ -71,7 +71,7 @@ def list_sites(module, out_wire: Optional[str] = None) -> List[Dict[str, Any]]:
             if s["kind"] == "mul" and not (s["a"]["const"] or s["b"]["const"]):
                 ops.append("ppg")
             s["ops"] = ops
-            var = [o for o in (s["a"], s["b"]) if not o["const"]]
+            var = [o for o in (s["a"], s["b"]) if o is not None and not o["const"]]
             s["max_loa"] = s["max_k"]
             s["max_nibble"] = max(0, (min(o["eff_width"] for o in var) - 1) // 4) if var else 0
             s["max_ppg"] = (s["a"]["eff_width"] + s["b"]["eff_width"] - 2) if s["kind"] == "mul" else 0

@@ -8,7 +8,11 @@ import re
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
-ARITH = {"$add": "add", "$sub": "sub", "$mul": "mul"}
+ARITH = {"$add": "add", "$sub": "sub", "$mul": "mul", "$neg": "neg",
+         "$lt": "cmp", "$le": "cmp", "$gt": "cmp", "$ge": "cmp",
+         "$shl": "shl", "$sshl": "shl", "$shr": "shr", "$sshr": "shr"}
+TRUNC_PORTS = {"add": ("A", "B"), "sub": ("A", "B"), "mul": ("A", "B"), "cmp": ("A", "B"),
+               "neg": ("A",), "shl": ("A",), "shr": ("A",)}          # shift amounts are never truncated
 COMPS = ("zero", "mid", "max")
 
 
@@ -98,12 +102,14 @@ def list_sites(module, out_wire: Optional[str] = None) -> List[Dict[str, Any]]:
     ys = _ys()
     sites = []
     for sid, cell, kind in _site_cells(module):
-        a, b = _operand_info(cell, "\\A"), _operand_info(cell, "\\B")
+        ports = TRUNC_PORTS[kind]
+        a = _operand_info(cell, "\\A")
+        b = _operand_info(cell, "\\B") if "B" in ports else None
         y = cell.getPort(ys.IdString("\\Y")).size()
-        var = [o for o in (a, b) if not o["const"]]
+        var = [o for o in (a, b) if o is not None and not o["const"]]
         cap = max(0, min(o["eff_width"] for o in var) - 1) if var else 0
         sites.append({"id": sid, "kind": kind, "y_width": y, "a": a, "b": b, "max_k": cap,
-                      "weight": y * max(o["width"] for o in (a, b))})
+                      "weight": max(y, 1) * max(o["width"] for o in (a, b) if o is not None)})
     if out_wire:
         w = module.wire(ys.IdString("\\" + out_wire.lstrip("\\")))
         if w is not None:
@@ -139,10 +145,10 @@ def _comp_value(comp: str, z: int) -> int:
 
 def _apply_trunc(module, cell, kind: str, k: int, comp: str) -> None:
     ys = _ys()
-    a_id, b_id, y_id = ys.IdString("\\A"), ys.IdString("\\B"), ys.IdString("\\Y")
-    a, b = cell.getPort(a_id), cell.getPort(b_id)
+    y_id = ys.IdString("\\Y")
     tz = []
-    for pid, sig in ((a_id, a), (b_id, b)):
+    for pid in (ys.IdString("\\" + p) for p in TRUNC_PORTS[kind]):
+        sig = cell.getPort(pid)
         if _is_const(sig):
             tz.append(_trailing_zero_bits(sig))
         else:
@@ -150,7 +156,9 @@ def _apply_trunc(module, cell, kind: str, k: int, comp: str) -> None:
             cell.setPort(pid, _zero_low(sig, kk))
             tz.append(max(kk, _trailing_zero_bits(sig)))
     y = cell.getPort(y_id)
-    z = min(tz) if kind in ("add", "sub") else tz[0] + tz[1]
+    if kind in ("cmp", "shr"):
+        return                                   # a comparison or right shift has no known zero output bits
+    z = min(tz) if kind in ("add", "sub") else tz[0] + tz[1] if kind == "mul" else tz[0]
     z = min(z, y.size())
     c = _comp_value(comp, z)
     if z <= 0:
