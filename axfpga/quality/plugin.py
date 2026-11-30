@@ -30,6 +30,7 @@ class Context:
     attrs: Dict[str, Any] = field(default_factory=dict)
     base_dir: Path = Path(".")
     search_dirs: List[Path] = field(default_factory=list)
+    signals: List[str] = field(default_factory=list)
 
 
 @dataclass

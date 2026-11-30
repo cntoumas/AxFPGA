@@ -1058,6 +1058,39 @@ def _quality_evaluator(spec: DesignSpec, bench: Dict[str, Any], meta: Dict[str, 
                           quality=wq.quality)
 
 
+def _quality_evaluators(spec: DesignSpec, bench: Dict[str, Any], meta: Dict[str, Any], ports: Dict[str, Any],
+                        signals: List[Any]) -> Dict[str, Any]:
+    """One QualityEvaluator per bounded signal, keyed by name; DesignSpec overrides go to the first."""
+    from axfpga.signals import bounded
+    names = [s.name for s in signals]
+    out: Dict[str, Any] = {}
+    for i, s in enumerate(bounded(signals)):
+        wq = WireQuality.from_dict(s.quality) if s.quality else WireQuality(wire=s.name, width=s.width, bound=s.bound)
+        over = {k: v for k, v in (("stimulus", spec.stimulus), ("plugin", spec.plugin), ("seed", spec.seed))
+                if v is not None and i == 0}
+        if over:
+            wq = dataclasses.replace(wq, **over)
+        out[s.name] = make_evaluator(wq, design_id=spec.id, top=spec.top, inputs=ports["inputs"], outputs=ports["outputs"],
+                                     has_clock=bool(ports["clk"]), base_dir=Path(bench["files"][0]).resolve().parent,
+                                     search_dirs=[*spec.search_dirs], default_samples=spec.samples, signed=spec.signed,
+                                     quality=wq.quality, signals=names)
+    return out
+
+
+def stimulus_owner(evaluators: Dict[str, Any]) -> Any:
+    """The evaluator whose stimulus drives the design: the first that declares one; different declarations raise."""
+    def declared(ev: Any) -> Optional[Tuple[Any, ...]]:
+        wq = ev.wq
+        own = (wq.stimulus, wq.seed if wq.seed != 1 else None, wq.samples,
+               wq.plugin if ev.plugin is not None and ev.plugin.has_stimulus() else None)
+        return own if any(v is not None for v in own) else None
+    decl = [(n, ev, declared(ev)) for n, ev in evaluators.items() if declared(ev) is not None]
+    for n, _, d in decl[1:]:
+        if d != decl[0][2]:
+            raise ValueError(f"signals {decl[0][0]} and {n} declare different stimulus settings")
+    return decl[0][1] if decl else next(iter(evaluators.values()))
+
+
 def _heldout(evaluator: Any, quality: QualitySpec, bench_id: str, wire: str, skip: int, tuning_vectors, exact_out,
              approx_out, exact_norm: Path, approx_top: Path, top_mod: str, sim_kw: Dict[str, Any],
              cache: Optional[Dict[str, Any]] = None, tag: str = "heldout") -> Optional[Dict[str, Any]]:

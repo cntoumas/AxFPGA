@@ -146,13 +146,13 @@ class QualityEvaluator:
 def make_evaluator(wq: WireQuality, *, design_id: str, top: str, inputs: Sequence[Tuple[str, int]],
                    outputs: Sequence[Tuple[str, int]], has_clock: bool, base_dir: Path, search_dirs: Sequence[Path] = (),
                    default_samples: int = 1000, signed: bool = False, quality: Optional[QualitySpec] = None,
-                   raw_attrs: Optional[Mapping[str, Any]] = None) -> QualityEvaluator:
+                   raw_attrs: Optional[Mapping[str, Any]] = None, signals: Sequence[str] = ()) -> QualityEvaluator:
     """Evaluator for one relaxed wire: loads the plugin named by axc_plugin and builds the plugin Context."""
     n = max(wq.samples if wq.samples is not None else default_samples, 64)
     fmt = wq.fmt
     ctx = Context(design_id=design_id, top=top, relax_wire=wq.wire, width=wq.width, inputs=list(inputs),
                   outputs=list(outputs), fmt=fmt, seed=wq.seed, samples=n, skip=16 if has_clock else 0,
                   has_clock=has_clock, attrs=dict(raw_attrs or {}), base_dir=Path(base_dir),
-                  search_dirs=[Path(d) for d in search_dirs])
+                  search_dirs=[Path(d) for d in search_dirs], signals=list(signals) or [wq.wire])
     plugin = load_plugin(wq.plugin, Path(base_dir), [*map(Path, search_dirs), Path.cwd()]) if wq.plugin else None
     return QualityEvaluator(wq, inputs, ctx, plugin, quality=quality, signed=signed, n_vectors=n)
