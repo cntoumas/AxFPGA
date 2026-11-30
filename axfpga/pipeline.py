@@ -796,14 +796,18 @@ def _design_probe(d: Prepared, work: Path) -> DesignProbe:
     shell = write_probe_shell(top_v, d.top, module, d.work / SHELL_FILE)
     if d.multi:
         internal = [x for x in d.signals if x.kind == "internal"]
-        shell = expose_probe_shell(shell, d.cone_v, d.top, module, {x.name: x.cone_ports[0] for x in internal if x.cone_ports},
-                                   {x.name: x.name for x in internal if not x.cone_ports}, work / "probe_shell.v")
-        shell = Path(shutil.copy(shell, d.work / SHELL_FILE))
+        plain = shell
+        if internal:
+            exposed = expose_probe_shell(plain, d.cone_v, d.top, module,
+                                         {x.name: x.cone_ports[0] for x in internal if x.cone_ports},
+                                         {x.name: x.name for x in internal if not x.cone_ports}, work / "probe_shell.v")
+            shell = Path(shutil.copy(exposed, work / "sim_shell.v"))
         points = [{"name": x.name, "key": port_name(x.name) if x.kind == "internal" else x.name, "width": x.width,
                    "format": str(d.evaluators[x.name].fmt if x.name in d.evaluators else NumberFormat("u").bind(x.width, x.name))}
                   for x in d.signals]
         probe = DesignProbe(shell, d.sim_kw, d.vectors, d.evaluator.fmt, d.bench["relax_wire"], d.skip, work / "sim",
                             points=points, signals=[dataclasses.asdict(x) for x in d.signals])
+        probe.cost_shell_v = plain
         probe.save(d.work)
         return probe
     probe = DesignProbe(shell, d.sim_kw, d.vectors, d.evaluator.fmt, d.bench["relax_wire"], d.skip, work / "sim")

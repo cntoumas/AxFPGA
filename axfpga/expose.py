@@ -102,7 +102,7 @@ def expose_probe_shell(shell_v: Path, cone_v: Path, top: str, cone_module: str, 
         d = ys.Design()
         text = Path(shell_v).read_text(errors="ignore")
         lib = "read_verilog -lib +/xilinx/cells_sim.v; " if any(p in text for p in _PRIMS) else ""
-        ys.run_pass(f"{lib}read_verilog -lib {cone_v}; read_verilog -sv {shell_v}; hierarchy -top {top}", d)
+        ys.run_pass(f"{lib}read_verilog -lib {cone_v}; read_verilog -sv {shell_v}; hierarchy -top {top}; proc", d)
         m = d.module(ys.IdString("\\" + top))
         inst = next((c for c in m.cells_.values() if c.type.str().lstrip("\\") == cone_module), None)
         for point, port in ports.items():

@@ -21,7 +21,7 @@ from axfpga.quality.metrics import decoded
 logger = logging.getLogger("axfpga.explore")
 
 PROBE_VECTORS = 4096
-SHELL_FILE, SPEC_FILE = "probe_shell.v", "probe.json"
+SHELL_FILE, SPEC_FILE, SIM_SHELL_FILE = "probe_shell.v", "probe.json", "probe_sim_shell.v"
 SIM_TIMEOUT_S = 900
 
 
@@ -52,6 +52,7 @@ class DesignProbe:
         self.work.mkdir(parents=True, exist_ok=True)
         self.vectors = list(vectors[:PROBE_VECTORS])
         self.points, self.signals = list(points or []), list(signals or [])
+        self.cost_shell_v = self.shell_v           # the shell synthesized for in-context costs, never an exposed copy
         self._fmts = {p["key"]: NumberFormat.parse(p["format"]) for p in self.points}
         keys = [p["key"] for p in self.points] or [wire]
         outs = [(n, w) for n, w in sim_kw["outputs"] if n in keys]
@@ -110,8 +111,10 @@ class DesignProbe:
     def save(self, out_dir: Path) -> None:
         """Shell and settings next to the Cone, for searches that run outside the pipeline."""
         out_dir = Path(out_dir)
-        if self.shell_v.resolve() != (out_dir / SHELL_FILE).resolve():
-            (out_dir / SHELL_FILE).write_text(self.shell_v.read_text())
+        if self.cost_shell_v.resolve() != (out_dir / SHELL_FILE).resolve():
+            (out_dir / SHELL_FILE).write_text(self.cost_shell_v.read_text())
+        if self.shell_v.resolve() != self.cost_shell_v.resolve():
+            (out_dir / SIM_SHELL_FILE).write_text(self.shell_v.read_text())
         spec = dict(self.sim_kw, wire=self.wire, skip=self.skip, format=str(self.fmt), vectors=self.vectors,
                     points=self.points, signals=self.signals)
         (out_dir / SPEC_FILE).write_text(json.dumps(spec))
@@ -124,5 +127,8 @@ class DesignProbe:
         s = json.loads((src_dir / SPEC_FILE).read_text())
         kw = {"top": s["top"], "inputs": [tuple(p) for p in s["inputs"]], "outputs": [tuple(p) for p in s["outputs"]],
               "clk": s["clk"], "rst": s["rst"], "rst_active_low": s["rst_active_low"]}
-        return cls(src_dir / SHELL_FILE, kw, s["vectors"], NumberFormat.parse(s["format"]), s["wire"], s["skip"], work_dir,
-                   points=s.get("points"), signals=s.get("signals"))
+        sim_shell = src_dir / SIM_SHELL_FILE if (src_dir / SIM_SHELL_FILE).exists() else src_dir / SHELL_FILE
+        probe = cls(sim_shell, kw, s["vectors"], NumberFormat.parse(s["format"]), s["wire"], s["skip"], work_dir,
+                    points=s.get("points"), signals=s.get("signals"))
+        probe.cost_shell_v = src_dir / SHELL_FILE
+        return probe

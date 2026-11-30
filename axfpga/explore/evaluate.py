@@ -293,7 +293,8 @@ class ConeEvaluator(GoalMixin):
         try:
             if ctx is not None:
                 src, top = mdir / f"{uid}_ctx.v", ctx.sim_kw["top"]
-                src.write_text(ctx.shell_v.read_text(errors="ignore") + "\n" + Path(cand_v).read_text(errors="ignore"))
+                shell = getattr(ctx, "cost_shell_v", None) or ctx.shell_v
+                src.write_text(shell.read_text(errors="ignore") + "\n" + Path(cand_v).read_text(errors="ignore"))
             else:
                 src, top = Path(cand_v), self.top
             c = self.estimator.evaluate_netlist(src, top_module=top, out_mapped_vlog=map_v, out_mapped_json=map_j,
@@ -303,7 +304,8 @@ class ConeEvaluator(GoalMixin):
                    "power_mw": None, "synth_s": float(c.get("synth_time_sec") or 0.0), "dsp_packing": c.get("dsp_packing")}
             try:
                 if ctx is not None:
-                    kw = dict(ctx.sim_kw, vectors=self.design_power_vectors or ctx.vectors[:POWER_VECTORS])
+                    kw = dict(ctx.sim_kw, vectors=self.design_power_vectors or ctx.vectors[:POWER_VECTORS],
+                              outputs=[o for o in ctx.sim_kw["outputs"] if not o[0].startswith("axm_")])
                 else:
                     kw = dict(top=self.top, inputs=[(self._port(n), w) for n, w in self.inputs], vectors=self.power_vectors,
                               outputs=[(self._port(n), i["width"]) for n, i in self.iface["outputs"].items()])
