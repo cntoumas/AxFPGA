@@ -20,6 +20,7 @@ from axfpga.activity_power import estimate_dynamic_power, run_vector_sim
 from axfpga.cone_extractor import ConeExtractor
 from axfpga.certification import certification_record
 from axfpga import cache
+from axfpga.operators.core import ARITH
 from axfpga.acceptance import ACCEPTED, PASSED, Acceptance, Attempt, Measurement, Tools, cost, figures
 from axfpga.config import RunConfig, yosys_cmd
 from axfpga.estimator import FpgaEstimator
@@ -439,9 +440,17 @@ def _prepare(spec: DesignSpec, estimator: FpgaEstimator, cfg: RunConfig, work_di
 
     cone_v, shell_v, meta_json = work / "extracted_cone.v", work / "top_shell.v", work / "cone_meta.json"
     through = bool(spec.through_registers and cfg.through_registers)
-    meta = ConeExtractor(annotated_files, top_module=top_mod, through_registers=through,
-                         fold_resets=bool(bench.get("relax_internal"))).extract_safe_cone(
-        submod_tag=f"{top_mod}_axc_cone_0", out_submod_path=cone_v, out_top_path=shell_v, out_meta_path=meta_json)
+
+    def extract(thr: bool) -> Dict[str, Any]:
+        return ConeExtractor(annotated_files, top_module=top_mod, through_registers=thr,
+                             fold_resets=bool(bench.get("relax_internal"))).extract_safe_cone(
+            submod_tag=f"{top_mod}_axc_cone_0", out_submod_path=cone_v, out_top_path=shell_v, out_meta_path=meta_json)
+
+    meta = extract(through)
+    if not through and spec.through_registers and not any(t in ARITH for t in meta.get("cell_types") or {}):
+        logger.info("the Cone holds no arithmetic: the arithmetic behind internal registers is searched too")
+        through = True
+        meta = extract(True)
     logger.info("Cone extraction status: %s | Safe cells: %d", meta.get("status"), len(meta.get("safe_cells", [])))
     if bench["annotated"] and meta.get("relaxed_signals"):
         for sig in meta["relaxed_signals"]:      # the spec (attribute or --bound) is the single source of the budget
@@ -669,7 +678,9 @@ def _report(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig, accepted: Opt
             "domain": "application stream, relaxed output in its number format (LSB units)",
         },
         "formal": {"control_equivalence": formal_ctrl, "wce_bound": formal_wce},
-        "certification": certification_record(formal_ctrl, formal_wce, exact_design=fell_back),
+        "certification": certification_record(formal_ctrl, formal_wce, exact_design=fell_back,
+                                              feedback=bool(d.meta.get("has_sequential_feedback"))),
+        "sequential_feedback": d.meta.get("feedback_registers") or [],
         "limits": {"wce": bench["bound"], "med": d.quality.med_limit,
                    "mred_pct": None if d.quality.mred_limit is None else d.quality.mred_limit * 100.0, "app": app["threshold"]},
         "quality": q_recs,

@@ -48,10 +48,13 @@ def status_text(status: ProofStatus, cycles: Optional[int] = None) -> str:
     return f"{status.value}({cycles})" if status is ProofStatus.BOUNDED and cycles is not None else status.value
 
 
-def certification_record(formal_control: object, formal_wce: object, exact_design: bool = False) -> dict:
+def certification_record(formal_control: object, formal_wce: object, exact_design: bool = False,
+                         feedback: bool = False) -> dict:
     """The ``certification`` field of a result: tier, per-proof status and, when not certified, why."""
     ctrl, wce = ProofStatus.parse(formal_control), ProofStatus.parse(formal_wce)
     tier = certify([formal_control, formal_wce], exact_design=exact_design)
+    if feedback and not exact_design and tier is Certification.CERTIFIED:
+        tier = Certification.BOUNDED          # the Cone WCE proof covers one cycle; relaxed state feeds back
     reason = ""
     if exact_design:
         reason = "exact design kept: no approximation applied"
@@ -62,8 +65,11 @@ def certification_record(formal_control: object, formal_wce: object, exact_desig
                                     " (no guarantee)"))
         if ProofStatus.TIMEOUT in (ctrl, wce):
             reason = "not certified (timeout): " + reason
-    guarantee = ("exact" if exact_design else "proven" if wce is ProofStatus.PROVEN
-                 else "bounded" if wce is ProofStatus.BOUNDED else "measured")
+    guarantee = ("exact" if exact_design else "proven" if wce is ProofStatus.PROVEN and not feedback
+                 else "bounded" if wce in (ProofStatus.BOUNDED, ProofStatus.PROVEN) else "measured")
+    if feedback and not exact_design:
+        reason = (reason + "; " if reason else "") + ("relaxed state feeds back through registers: accumulated error "
+                                                      "is measured on the application stream, not proven")
     return {"tier": tier.value, "proofs": {"control_equivalence": ctrl.value, "wce_bound": wce.value}, "reason": reason,
             "error_guarantee": guarantee}
 

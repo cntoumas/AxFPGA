@@ -107,3 +107,50 @@ def test_design_level_truncation_changes_only_the_relaxed_output(tmp_path):
     errs = [abs(e["y"] - a["y"]) for e, a in zip(exact, approx)]
     assert max(errs) > 0                                                         # the relaxed output is approximate
     assert max(errs) < 2000
+
+
+REGISTERED_MAC = """module m(
+  input clk,
+  input [7:0] a,
+  input [7:0] b,
+  input [15:0] c,
+  (* axc_relax, axc_bound = 64, axc_format = "u17" *) output reg [16:0] y
+);
+  always @(posedge clk) y <= a * b + c;
+endmodule
+"""
+
+
+def test_registered_output_without_cone_still_gets_register_sites(tmp_path):
+    meta = extract(tmp_path, REGISTERED_MAC, True)
+    assert meta["status"] == "TAINTED_EMPTY_SAFE_SET" or not meta["safe_cells"] or "through_registers" in meta
+    assert kinds(meta["through_registers"]["sites"]) == ["add", "mul"]
+    assert json.loads((tmp_path / "m.json").read_text())["through_registers"]["sites"]
+
+
+def test_feedback_downgrades_a_wce_proof_to_bounded():
+    from axfpga.certification import certification_record
+    plain = certification_record("PROVEN", "PROVEN")
+    fb = certification_record("PROVEN", "PROVEN", feedback=True)
+    assert plain["error_guarantee"] == "proven" and fb["error_guarantee"] == "bounded"
+    assert fb["tier"] != plain["tier"] and "feeds back" in fb["reason"]
+
+
+def _fb(tmp_path, src):
+    return extract(tmp_path, src, False)["has_sequential_feedback"]
+
+
+def test_hold_register_is_not_accumulating_feedback(tmp_path):
+    src = """module h(input clk, (* axc_precise *) input en, input [7:0] a, input [7:0] b,
+                 (* axc_relax, axc_bound = 4 *) output reg [8:0] y);
+      always @(posedge clk) if (en) y <= a + b;
+    endmodule"""
+    assert _fb(tmp_path, src) is False
+
+
+def test_accumulator_is_feedback(tmp_path):
+    src = """module acc(input clk, input [7:0] a, (* axc_relax, axc_bound = 4 *) output reg [15:0] y);
+      always @(posedge clk) y <= y + a;
+    endmodule"""
+    assert _fb(tmp_path, src) is True
+

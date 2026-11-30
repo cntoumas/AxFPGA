@@ -392,19 +392,25 @@ class ConeExtractor:
             len(c_relax), len(c_precise), len(c_safe)
         )
 
+        through = None
+        if self.through_registers:
+            through = self._through_registers(top, dsu, bit_drivers, cell_inputs, seq_cells, relax_seeds, precise_annotated, c_safe)
+
         if not c_safe:
             logger.warning("Safe cell set is empty. Candidate logic was entirely tainted by precise signals.")
-            return {
+            empty = {
                 "top_module": self.top_module_name,
                 "status": "TAINTED_EMPTY_SAFE_SET",
                 **port_meta,
                 "safe_cells": [],
                 "relaxed_signals": relaxed_signals_meta,
             }
-
-        through = None
-        if self.through_registers:
-            through = self._through_registers(top, dsu, bit_drivers, cell_inputs, seq_cells, relax_seeds, precise_annotated, c_safe)
+            if through is not None:
+                empty["through_registers"] = through
+            if out_meta_path:
+                Path(out_meta_path).resolve().parent.mkdir(parents=True, exist_ok=True)
+                Path(out_meta_path).write_text(json.dumps(empty, indent=2), encoding="utf-8")
+            return empty
 
         # Count cell types
         cell_types = Counter()
@@ -424,6 +430,9 @@ class ConeExtractor:
         merged = any(m.get("internal") for m in relaxed_signals_meta)
         if merged and len(components) > 1:
             components = [set(c_safe)]          # internal relaxed wires: one Cone holding every instance
+        elif len(components) > 1:
+            logger.warning("%d relaxed signals in %d disjoint Cones: only the first Cone is searched and the error is "
+                           "measured on one signal", len(relaxed_signals_meta), len(components))
         logger.info(
             "Partitioned %d safe cells into %d disjoint connected component(s)",
             len(c_safe), len(components)
@@ -444,6 +453,28 @@ class ConeExtractor:
         has_any_feedback = False
         all_feedback_regs: List[str] = []
         cone_feedback_info: Dict[str, Dict[str, Any]] = {}
+
+        accumulating = {"$add", "$sub", "$mul", "$macc", "$alu", "$neg", "$div", "$mod"}
+
+        def through_arith(comp: Set[str], q: Set[Tuple[str, int]], d: Set[Tuple[str, int]]) -> bool:
+            """A path from Q to D inside the component passes an arithmetic cell (a hold mux alone does not)."""
+            readers: Dict[Tuple[str, int], List[str]] = {}
+            for c in comp:
+                for b in cell_inputs[c]:
+                    readers.setdefault(b, []).append(c)
+            seen: Set[Tuple[str, bool]] = set()
+            stack = [(c, False) for b in q for c in readers.get(b, [])]
+            while stack:
+                c, arith = stack.pop()
+                cell = top.cell(ys.IdString(c))
+                arith = arith or (cell is not None and cell.type.str() in accumulating)
+                if (c, arith) in seen:
+                    continue
+                seen.add((c, arith))
+                if arith and cell_outputs[c] & d:
+                    return True
+                stack += [(n, arith) for b in cell_outputs[c] for n in readers.get(b, [])]
+            return False
 
         for tag, comp in zip(component_tags, components):
             comp_inputs: Set[Tuple[str, int]] = set().union(*(cell_inputs[c] for c in comp))
@@ -468,7 +499,7 @@ class ConeExtractor:
                                 if b.wire:
                                     d_bits.add(dsu.find((b.wire.name.str(), b.offset)))
 
-                if (q_bits & comp_inputs) and (d_bits & comp_outputs):
+                if (q_bits & comp_inputs) and (d_bits & comp_outputs) and through_arith(comp, q_bits, d_bits):
                     clean_reg = cname.lstrip("\\")
                     q_wire_names = []
                     for pname, sig in cell.connections().items():
