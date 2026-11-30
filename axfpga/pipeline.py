@@ -699,6 +699,7 @@ def _design_probe(d: Prepared, work: Path) -> DesignProbe:
 
 
 NO_CONE_PROOF = "N/A (design-level technique; errors measured on application stream)"
+BENCHMARK_SPECIFIC = ("ppg_design",)      # matches AxBench's UB1BPPG_* cells by name: opt-in through AXFPGA_TECHNIQUES
 DESIGN_BUDGET_FE = 300
 
 
@@ -886,7 +887,7 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
 
     exact_code = d.exact_top_v.read_text(encoding="utf-8", errors="ignore")
     ppgs = PpgPruner.detect_ppg_modules(exact_code)
-    want = (lambda n: only is None or n in only)
+    want = (lambda n: n in only if only is not None else n not in BENCHMARK_SPECIFIC)
     reg_sites = list(d.through["sites"]) if (d.through and d.through.get("sites_behind_registers")) else []
     if (ppgs and want("ppg_design")) or (reg_sites and want("trunc_reg")):
         try:
@@ -979,7 +980,8 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
     for a in winners:
         if a is not best:
             a.outcome = PASSED               # proven, but another pool's design is better
-    info["winner"] = {"technique": best.info["technique"], "candidate": best.candidate, "genome": best.info.get("genome")}
+    info["winner"] = {"technique": best.info["technique"], "candidate": best.candidate, "genome": best.info.get("genome"),
+                      "benchmark_specific": best.info["technique"] in BENCHMARK_SPECIFIC}
     _front_with_champion(info, best, d, acc.exact_res)
     return best, None, info
 

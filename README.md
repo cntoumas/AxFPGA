@@ -32,12 +32,12 @@ Vivado is optional and used only for place-and-route sign-off.
 
 | Technique | Level | What it does |
 |:--|:--|:--|
-| `joint` | Cone | Per-site genome. Operators: `trunc` (zero the low operand bits, optional mid correction), `loa` (lower-part OR adder), `nibble` (carry chain cut at 4-bit boundaries), `ppg` (partial-product pruning), `wire` and `out` (low bits of a wire or of the output tied to a constant) |
+| `joint` | Cone | Per-site genome. Sites: `+`, `-`, `*`, unary `-`, `<`/`<=`/`>`/`>=` and shifts (shift amounts untouched). Operators: `trunc` (zero the low operand bits, optional mid correction), `loa` (lower-part OR adder), `nibble` (carry chain cut at 4-bit boundaries), `ppg` (partial-product pruning), `wire` and `out` (low bits of a wire or of the output tied to a constant) |
 | `joint+lut` | Cone | Front points of `joint`, mapped to 4-LUTs; a greedy search rewrites single LUTs from the pyALS catalog (distance 1 or 2, input dropping, constant 0) |
 | `pyals_catalog` | Cone | One pyALS catalog rewrite applied to every LUT of the Cone |
 | `pyals_prune` | Cone | Low-significance LUTs forced to constant 0, one or several |
 | `out_prune` | Cone | Low bits of the relaxed bus forced to 0 |
-| `ppg_design` | Design | Anti-diagonal partial-product pruning of every array multiplier in the design, one depth |
+| `ppg_design` | Design | Anti-diagonal partial-product pruning of every AxBench array multiplier (`UB1BPPG_*` cells), one depth. Benchmark-specific: runs only when listed in `AXFPGA_TECHNIQUES`; the word-level `ppg` covers any `*` |
 | `trunc_reg` | Design | Operand truncation of the arithmetic behind internal registers (`--through-registers`) |
 
 ### Goals
@@ -113,18 +113,21 @@ Environment variables (`axfpga/config.py`); command-line options override them.
 
 | Variable | Default | Meaning |
 |:--|:--|:--|
-| `AXFPGA_GOAL` | `area` | `area`, `power`, `timing` or `lut_wce` |
+| `AXFPGA_GOAL` | `area` | `area`, `power`, `timing`, `lut_wce` or `power_wce` |
 | `AXFPGA_ALGORITHM` | `NSGA2` | also `PMOTS`, `random`, `OriginalTS`, `greedy` and others in `axfpga/explore/search.py` |
 | `AXFPGA_BUDGET_FE`, `AXFPGA_BUDGET_S` | 1000, 1800 | evaluations and seconds of the joint search |
 | `AXFPGA_POPULATION` | 40 | population size |
 | `AXFPGA_LUT_BUDGET_FE` | 200 | evaluations of the LUT refinement |
 | `AXFPGA_SEED` | 1 | search seed |
 | `AXFPGA_JOBS` | 1 | parallel evaluations |
-| `AXFPGA_TECHNIQUES` | all | comma-separated subset of the techniques |
+| `AXFPGA_TECHNIQUES` | all generic | comma-separated subset of the techniques; `ppg_design` (AxBench `UB1BPPG_*` cells only) runs only when listed |
 | `AXFPGA_TRIES` | 12 | front points checked in the full design before the exact design is kept |
 | `AXFPGA_PROVE` | 1 | SAT proofs of the accepted design; 0 for simulation checks only |
 | `AXFPGA_FRONT_POINTS` | 0 | front points synthesized in the full design and reported |
 | `AXFPGA_THROUGH_REGISTERS` | 0 | also approximate arithmetic behind internal registers |
+| `AXFPGA_DEPTH_SLACK` | 0 | `*_wce` goals: logic levels allowed above the exact design's |
+| `AXFPGA_CACHE_MAX_GB`, `AXFPGA_CACHE_MIN_FREE_GB` | 20, 5 | cache size cap (least recently used entries are pruned) and free space kept |
+| `AXFPGA_YOSYS_CPU_S` | 7200 | CPU-time limit of one Yosys run |
 | `AXFPGA_AXBENCH_ROOT` | `~/Downloads/axbench-verilog` | AxBench checkout |
 | `AXFPGA_YOSYS`, `AXFPGA_VIVADO` | bundled, none | tool commands |
 | `AXFPGA_CACHE` | `build/.cache` | content-hash cache of synthesis and simulation results |
