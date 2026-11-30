@@ -1,0 +1,92 @@
+"""Simulation-only copies of a design with its measured points as extra top outputs; never costed."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Dict
+
+from axfpga import cache
+
+_PRIMS = ("LUT1", "LUT2", "LUT3", "LUT4", "LUT5", "LUT6", "CARRY4", "FDRE", "DSP48E1", "RAMB18E1", "RAMB36E1")
+
+
+def port_name(point: str) -> str:
+    return "axm_" + re.sub(r"\W", "_", point)
+
+
+def _out(out_v: Path) -> Path:
+    out_v = Path(out_v)
+    return out_v if out_v.name.endswith("_exposed.v") else out_v.with_name(out_v.stem + "_exposed.v")
+
+
+def _read(design_v: Path, top: str):
+    from pyosys import libyosys as ys
+    d = ys.Design()
+    text = Path(design_v).read_text(errors="ignore")
+    lib = "read_verilog -lib +/xilinx/cells_sim.v; " if any(p in text for p in _PRIMS) else ""
+    ys.run_pass(f"{lib}read_verilog -sv {design_v}; hierarchy -check -top {top}; proc", d)
+    return d, d.module(ys.IdString("\\" + top))
+
+
+def _add_port(module, name: str, sig) -> None:
+    from pyosys import libyosys as ys
+    w = module.addWire(ys.IdString("\\" + port_name(name)), sig.size())
+    w.port_output = True
+    module.connect(ys.SigSpec(w), sig)
+
+
+def _write(d, module, out: Path) -> Path:
+    from pyosys import libyosys as ys
+    module.fixup_ports()
+    ys.run_pass(f"write_verilog -noattr {out}", d)
+    return out
+
+
+def _cached(design_v: Path, out: Path, build, **parts) -> Path:
+    key = cache.make_key("expose", [design_v], **parts)
+    hit = cache.load("expose", key)
+    if hit is not None and cache.restore(hit[1], "exposed.v", out):
+        return out
+    build()
+    cache.save("expose", key, True, {"exposed.v": out})
+    return out
+
+
+def expose_wires(design_v: Path, top: str, wires: Dict[str, str], out_v: Path) -> Path:
+    """Flattened copy with each point (point -> flattened wire name) driving the top output port_name(point)."""
+    out = _out(out_v)
+
+    def build() -> None:
+        from pyosys import libyosys as ys
+        d, m = _read(design_v, top)
+        ys.run_pass("flatten; opt_clean", d)
+        m = d.module(ys.IdString("\\" + top))
+        for point, wire in wires.items():
+            w = m.wire(ys.IdString("\\" + wire))
+            if w is None:
+                raise KeyError(f"measured wire {wire!r} not in {top}")
+            _add_port(m, point, ys.SigSpec(w))
+        _write(d, m, out)
+
+    return _cached(design_v, out, build, top=top, wires=sorted(wires.items()), mode="wires")
+
+
+def expose_cone_ports(design_v: Path, top: str, cone_module: str, ports: Dict[str, str], out_v: Path) -> Path:
+    """Copy with each point (point -> Cone port) driving port_name(point) from the Cone instance's connection."""
+    out = _out(out_v)
+
+    def build() -> None:
+        from pyosys import libyosys as ys
+        d, m = _read(design_v, top)
+        inst = next((c for c in m.cells_.values() if c.type.str().lstrip("\\") == cone_module), None)
+        if inst is None:
+            raise KeyError(f"no instance of {cone_module} in {top}")
+        for point, port in ports.items():
+            pid = ys.IdString("\\" + port)
+            if not inst.hasPort(pid):
+                raise KeyError(f"{cone_module} has no port {port!r}")
+            _add_port(m, point, inst.getPort(pid))
+        _write(d, m, out)
+
+    return _cached(design_v, out, build, top=top, cone=cone_module, ports=sorted(ports.items()), mode="cone")

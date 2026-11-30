@@ -535,7 +535,13 @@ class ConeExtractor:
             }
 
         # 11. Partition via submod pass; a measured internal wire is forced to a Cone port by a temporary top output
-        measured = [m for m in relaxed_signals_meta if m.get("kind") == "internal"]
+        measured = []
+        for m in relaxed_signals_meta:
+            if m.get("kind") != "internal":
+                continue
+            m["cone_ports"] = []                 # empty: not driven by the Cone, measured by its name in the shell
+            if any(bit_drivers.get(dsu.find(("\\" + m["wire"], i))) in c_safe for i in range(m["width"])):
+                measured.append(m)
         tmp_ports = []
         for m in measured:
             w = top.wire(ys.IdString("\\" + m["wire"]))
