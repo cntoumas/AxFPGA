@@ -14,6 +14,7 @@ from axfpga.estimator import FpgaEstimator
 from axfpga.acceptance import cost
 from axfpga.explore.evaluate import GoalMixin, error_metrics, violations
 from axfpga.quality.metrics import decoded
+from axfpga.signals import flat_errors
 
 DESIGN_VECTORS = 2048
 
@@ -22,7 +23,9 @@ class DesignEvaluator(GoalMixin):
     def __init__(self, exact_top_v: Path, top: str, work_dir: Path, estimator: FpgaEstimator, limits: Dict[str, float],
                  sim_kw: Dict[str, Any], fmt: Any, wire: str, skip: int, normalize: Callable[[Path, Path], Path],
                  base: Dict[str, Any], n_vectors: int = DESIGN_VECTORS, seed: int = 20261106,
-                 vectors: Optional[List[Dict[str, int]]] = None, power_vectors: Optional[List[Dict[str, int]]] = None):
+                 vectors: Optional[List[Dict[str, int]]] = None, power_vectors: Optional[List[Dict[str, int]]] = None,
+                 points: Optional[List[Dict[str, Any]]] = None, signals: Optional[List[Any]] = None):
+        self.points, self.signals = list(points or []), list(signals or [])
         self.work = Path(work_dir)
         self.work.mkdir(parents=True, exist_ok=True)
         self.top, self.estimator, self.fmt, self.wire, self.skip = top, estimator, fmt, wire, skip
@@ -75,9 +78,15 @@ class DesignEvaluator(GoalMixin):
             rec.update(ok=False, feasible=False, errors=None, violation=1e6, violations=["does not simulate"])
         else:
             n = min(len(rows), len(self.exact_rows))
-            e = decoded(self.fmt, self.exact_rows, self.wire, self.skip, n)
-            a = decoded(self.fmt, rows, self.wire, self.skip, n)
-            errs = error_metrics(e, a, getattr(self.fmt, "width", 0) or 0)
+            if self.points:
+                per = {p["name"]: error_metrics(decoded(p["fmt"], self.exact_rows, p["key"], self.skip, n),
+                                                decoded(p["fmt"], rows, p["key"], self.skip, n), p["fmt"].width or 0)
+                       for p in self.points}
+                errs = flat_errors(per, self.signals)
+            else:
+                e = decoded(self.fmt, self.exact_rows, self.wire, self.skip, n)
+                a = decoded(self.fmt, rows, self.wire, self.skip, n)
+                errs = error_metrics(e, a, getattr(self.fmt, "width", 0) or 0)
             msgs, viol = violations(errs, self.search_limits)
             rec.update(ok=True, feasible=not msgs, errors=errs, violation=viol, violations=msgs)
             if not msgs or synth_infeasible:

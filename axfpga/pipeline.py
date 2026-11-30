@@ -38,8 +38,8 @@ from axfpga.quality.stimulus import SEED_TUNING
 from axfpga.quality.attrs import WireQuality
 from axfpga.quality.formats import NumberFormat
 from axfpga.quality.metrics import error_stats as decoded_error_stats
-from axfpga.expose import expose_cone_ports, expose_wires, port_name
-from axfpga.signals import _single, bounded, flat_errors, signals_from_meta
+from axfpga.expose import expose_cone_ports, expose_probe_shell, expose_wires, port_name
+from axfpga.signals import _single, bounded, flat_errors, flat_limits, signals_from_meta
 from axfpga.reintegrator import Reintegrator
 from axfpga.verifier import FormalControlVerifier, FormalWceVerifier, MiterVerifier
 
@@ -781,9 +781,32 @@ def _design_probe(d: Prepared, work: Path) -> DesignProbe:
     _reintegrate(d.bench, work, d.shell_v, d.cone_v, d.cone_v, top_v)
     module = d.meta.get("submodule_module") or f"{d.top}_{d.top}_axc_cone_0"
     shell = write_probe_shell(top_v, d.top, module, d.work / SHELL_FILE)
+    if d.multi:
+        internal = [x for x in d.signals if x.kind == "internal"]
+        shell = expose_probe_shell(shell, d.cone_v, d.top, module, {x.name: x.cone_ports[0] for x in internal if x.cone_ports},
+                                   {x.name: x.name for x in internal if not x.cone_ports}, work / "probe_shell.v")
+        shell = Path(shutil.copy(shell, d.work / SHELL_FILE))
+        points = [{"name": x.name, "key": port_name(x.name) if x.kind == "internal" else x.name, "width": x.width,
+                   "format": str(d.evaluators[x.name].fmt if x.name in d.evaluators else NumberFormat("u").bind(x.width, x.name))}
+                  for x in d.signals]
+        probe = DesignProbe(shell, d.sim_kw, d.vectors, d.evaluator.fmt, d.bench["relax_wire"], d.skip, work / "sim",
+                            points=points, signals=[dataclasses.asdict(x) for x in d.signals])
+        probe.save(d.work)
+        return probe
     probe = DesignProbe(shell, d.sim_kw, d.vectors, d.evaluator.fmt, d.bench["relax_wire"], d.skip, work / "sim")
     probe.save(d.work)
     return probe
+
+
+def _search_limits(d: Prepared) -> Tuple[Dict[str, float], str]:
+    """Lower-is-better limits of the search and its primary error key (nerr for several measured points)."""
+    def lower(q: QualitySpec) -> Dict[str, float]:
+        return {c.metric: c.threshold for c in q.constraints if c.metric in LOWER_METRICS and c.op in ("<=", "<")}
+    if not d.multi:
+        return lower(d.quality), ("med" if str(d.bench["metric"]).upper() == "MED" else "wce")
+    limits = flat_limits(d.signals, {n: lower(ev.quality) for n, ev in d.evaluators.items()})
+    limits["nerr"] = 1.0
+    return limits, "nerr"
 
 
 NO_CONE_PROOF = "N/A (design-level technique; errors measured on application stream)"
@@ -938,8 +961,7 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
     """Search the Cone (and design-level techniques), then walk each front on the whole design; best accepted wins."""
     bench, ex_dir = d.bench, d.work / "explore"
     only = list(cfg.techniques) if cfg.techniques else None
-    primary = "med" if str(bench["metric"]).upper() == "MED" else "wce"
-    limits = {c.metric: c.threshold for c in d.quality.constraints if c.metric in LOWER_METRICS and c.op in ("<=", "<")}
+    limits, primary = _search_limits(d)
     info: Dict[str, Any] = {"algorithm": cfg.algorithm, "goal": cfg.goal, "primary_metric": primary, "limits": limits,
                             "techniques": [], "winner": None, "base_cost": cost(d.exact_res)}
     pools: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []      # (summary, points in walk order)
@@ -951,6 +973,8 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
             try:
                 probe = _design_probe(d, ex_dir / "main" / "probe")
             except Exception as exc:
+                if d.multi:
+                    raise RuntimeError(f"design probe unavailable with several relaxed signals: {exc}")
                 logger.warning("design probe unavailable (%s): the search measures the error on the Cone output", exc)
             cev = ConeEvaluator(d.cone_v, d.cone_meta, ex_dir / "main" / "cone", cone_estimator, limits, probe=probe,
                                 design_power_vectors=_power_vectors(d) if cfg.goal == "power_wce" else None)
@@ -980,10 +1004,18 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
     reg_sites = list(d.through["sites"]) if (d.through and d.through.get("sites_behind_registers")) else []
     if (ppgs and want("ppg_design")) or (reg_sites and want("trunc_reg")):
         try:
+            points = None
+            if d.multi:
+                points = [{"name": x.name, "key": port_name(x.name) if x.kind == "internal" else x.name,
+                           "fmt": d.evaluators[x.name].fmt if x.name in d.evaluators else NumberFormat("u").bind(x.width, x.name)}
+                          for x in d.signals]
             dev = DesignEvaluator(d.exact_top_v, d.top, ex_dir / "main" / "design", estimator, limits, dict(d.sim_kw),
                                   d.evaluator.fmt, bench["relax_wire"], d.skip,
-                                  lambda src, out: _normalize_rtl(src, d.top, out), acc.exact_res, vectors=d.vectors,
-                                  power_vectors=_power_vectors(d) if cfg.goal == "power_wce" else None)
+                                  lambda src, out: _normalize_rtl(_sim_copy(d.signals, None, d.top, src, out.parent, out.stem),
+                                                                  d.top, out),
+                                  acc.exact_res, vectors=d.vectors,
+                                  power_vectors=_power_vectors(d) if cfg.goal == "power_wce" else None,
+                                  points=points, signals=d.signals)
             dev.configure(cfg.goal, primary, cfg.depth_slack)
             info["design_stimulus"] = dev.stimulus
             techs: List[Any] = []

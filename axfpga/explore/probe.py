@@ -45,13 +45,17 @@ class DesignProbe:
     """Simulates a candidate Cone inside the design on the stimulus of the design."""
 
     def __init__(self, shell_v: Path, sim_kw: Dict[str, Any], vectors: List[Dict[str, int]], fmt: NumberFormat,
-                 wire: str, skip: int, work_dir: Path):
+                 wire: str, skip: int, work_dir: Path, points: Optional[List[Dict[str, Any]]] = None,
+                 signals: Optional[List[Dict[str, Any]]] = None):
         self.shell_v, self.fmt, self.wire, self.skip = Path(shell_v), fmt, wire, int(skip)
         self.work = Path(work_dir)
         self.work.mkdir(parents=True, exist_ok=True)
         self.vectors = list(vectors[:PROBE_VECTORS])
-        outs = [(n, w) for n, w in sim_kw["outputs"] if n == wire]
-        if not outs:
+        self.points, self.signals = list(points or []), list(signals or [])
+        self._fmts = {p["key"]: NumberFormat.parse(p["format"]) for p in self.points}
+        keys = [p["key"] for p in self.points] or [wire]
+        outs = [(n, w) for n, w in sim_kw["outputs"] if n in keys]
+        if len(outs) != len(keys):
             raise ValueError(f"relaxed wire {wire!r} is not an output of the design")
         self.sim_kw = {k: sim_kw.get(k) for k in ("top", "inputs", "clk", "rst")}
         self.sim_kw.update(outputs=outs, rst_active_low=bool(sim_kw.get("rst_active_low")))
@@ -75,6 +79,8 @@ class DesignProbe:
                 f.unlink(missing_ok=True)
         if len(rows) != len(self.vectors):
             return None
+        if self.points:
+            return {k: decoded(f, rows, k, self.skip) for k, f in self._fmts.items()}
         return decoded(self.fmt, rows, self.wire, self.skip)
 
     def reference(self, exact_cone_v: Path) -> None:
@@ -87,11 +93,18 @@ class DesignProbe:
         vals = self.simulate(cone_v)
         if vals is None or self.exact is None:
             return None
+        if self.points:
+            from axfpga.signals import RelaxedSignal, flat_errors
+            per = {p["name"]: error_metrics(self.exact[p["key"]], vals[p["key"]], self._fmts[p["key"]].width or 0)
+                   for p in self.points}
+            return flat_errors(per, [RelaxedSignal(**s) for s in self.signals])
         return error_metrics(self.exact, vals, self.fmt.width or 0)
 
     def same(self, a_v: Path, b_v: Path) -> bool:
         """Two Cones give the same relaxed-wire values (a re-mapping must not change the function)."""
         a, b = self.simulate(a_v), self.simulate(b_v)
+        if isinstance(a, dict) and isinstance(b, dict):
+            return all(np.array_equal(a[k], b[k]) for k in a)
         return a is not None and b is not None and bool(np.array_equal(a, b))
 
     def save(self, out_dir: Path) -> None:
@@ -99,7 +112,8 @@ class DesignProbe:
         out_dir = Path(out_dir)
         if self.shell_v.resolve() != (out_dir / SHELL_FILE).resolve():
             (out_dir / SHELL_FILE).write_text(self.shell_v.read_text())
-        spec = dict(self.sim_kw, wire=self.wire, skip=self.skip, format=str(self.fmt), vectors=self.vectors)
+        spec = dict(self.sim_kw, wire=self.wire, skip=self.skip, format=str(self.fmt), vectors=self.vectors,
+                    points=self.points, signals=self.signals)
         (out_dir / SPEC_FILE).write_text(json.dumps(spec))
 
     @classmethod
@@ -110,4 +124,5 @@ class DesignProbe:
         s = json.loads((src_dir / SPEC_FILE).read_text())
         kw = {"top": s["top"], "inputs": [tuple(p) for p in s["inputs"]], "outputs": [tuple(p) for p in s["outputs"]],
               "clk": s["clk"], "rst": s["rst"], "rst_active_low": s["rst_active_low"]}
-        return cls(src_dir / SHELL_FILE, kw, s["vectors"], NumberFormat.parse(s["format"]), s["wire"], s["skip"], work_dir)
+        return cls(src_dir / SHELL_FILE, kw, s["vectors"], NumberFormat.parse(s["format"]), s["wire"], s["skip"], work_dir,
+                   points=s.get("points"), signals=s.get("signals"))
