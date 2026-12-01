@@ -483,15 +483,17 @@ def _prepare(spec: DesignSpec, estimator: FpgaEstimator, cfg: RunConfig, work_di
     evaluators: Dict[str, Any] = {}
     if signals:
         evaluators = _quality_evaluators(spec, bench, meta, ports, signals)
-        for s in bounded(signals):
+        for s in bounded(signals) if goal_metric else ():
             evaluators[s.name]._quality = evaluators[s.name].quality.gating(_metric_key(s.metric), s.bound)
         evaluator = evaluator or stimulus_owner(evaluators)
         quality = evaluator.quality
     else:
         if evaluator is None:
             evaluator = _quality_evaluator(spec, bench, meta, ports)
-        quality = _resolve_quality(evaluator, bench).gating(_metric_key(bench["metric"]), bench["bound"])
-        evaluator._quality = quality
+        quality = _resolve_quality(evaluator, bench)
+        if goal_metric:
+            quality = quality.gating(_metric_key(bench["metric"]), bench["bound"])
+            evaluator._quality = quality
     vectors, ctx = evaluator.build_stimulus(spec.id)
     extra = [(port_name(x.name), x.width) for x in signals if x.kind == "internal"]
     sim_kw = dict(top=top_mod, inputs=ports["inputs"], outputs=list(ports["outputs"]) + extra, work_dir=app_dir,

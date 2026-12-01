@@ -51,7 +51,7 @@ Vivado is optional and used only for place-and-route sign-off.
 | `power_wce` | power, WCE | lowest power |
 | `lut_med`, `lut_mred`, `power_med`, `power_mred` | LUTs or power, MED or MRED | as above, on the named error |
 
-Only the error metric of the goal rejects a design: under `lut_wce` only WCE, under `lut_med` only MED. The other `axc_quality` constraints are checked and reported in `quality`, but do not reject. `area`, `power` and `timing` gate on the annotated metric (`axc_metric`, WCE by default). With several relaxed signals, the goal's metric applies to every signal's `axc_bound`.
+Only the error metric of the goal rejects a design: under `lut_wce` only WCE, under `lut_med` only MED. The other `axc_quality` constraints are checked and reported in `quality`, but do not reject. `area`, `power` and `timing` keep every annotated constraint as a gate. With several relaxed signals, the goal's metric applies to every signal's `axc_bound`.
 
 ## Annotation example
 

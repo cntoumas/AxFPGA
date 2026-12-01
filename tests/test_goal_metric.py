@@ -116,3 +116,13 @@ def test_goal_metric_wins_for_every_signal(tmp_path, monkeypatch):
     assert all(ev.quality.gate == ("med",) for ev in d.evaluators.values())
     limits, primary = _search_limits(d)
     assert primary == "nerr" and set(limits) == {"med@y", "med@z", "nerr"}
+
+
+@pytest.mark.skipif(shutil.which("iverilog") is None, reason="iverilog not installed")
+def test_area_goal_keeps_every_constraint(tmp_path, monkeypatch):
+    monkeypatch.setenv("AXFPGA_NO_CACHE", "1")
+    d, tools = _tools(tmp_path, "area")
+    assert d.quality.gate is None
+    cand = tmp_path / "cand.v"
+    cand.write_text(ADD.replace("assign y = a + b;", "assign y = (a + b) & 9'h1fe;"))
+    assert tools.measure(cand, "c").violations
