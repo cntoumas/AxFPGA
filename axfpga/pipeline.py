@@ -1077,7 +1077,8 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
             if ppgs and want("ppg_design") and inst != {}:
                 k_max = max(i + j for i, j in ppgs) + 1
                 techs.append(PpgDesignTechnique(exact_code, k_max, PpgPruner(work_dir=ex_dir / "main" / "ppg"), top=d.top,
-                                                instances=inst, partial=cfg.ppg_partial, comp=cfg.ppg_comp == "quarter"))
+                                                instances=inst, partial=cfg.ppg_partial, comp=cfg.ppg_comp == "quarter",
+                                                rows=cfg.ppg_shapes == "diag+rows"))
             if reg_sites and want("trunc_reg"):
                 techs.append(RegTechnique([str(f) for f in d.annotated_files], d.top, reg_sites))
             summaries: List[Dict[str, Any]] = []

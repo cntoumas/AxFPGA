@@ -94,3 +94,19 @@ def test_technique_genes_and_uniform_starts(tmp_path):
     d = PpgDesignTechnique(CODE, 7, None, top="top", instances={"u0": cells})
     assert len(d.plan({"ppg@u0": {"op": "depth", "k": 2, "comp": "zero"}})["u0"]) == 3
     assert PpgDesignTechnique(CODE, 7, None).method == "bisect"
+
+
+@pytest.mark.skipif(shutil.which("iverilog") is None, reason="iverilog not installed")
+def test_row_perforation(tmp_path):
+    from axfpga.explore.techniques import PpgDesignTechnique
+    cells = Hierarchy(CODE).matrix("qm")
+    t = PpgDesignTechnique(CODE, 7, None, top="top", instances={"u0": cells}, rows=True)
+    choices = t.row_choices["u0"]
+    assert len(choices) == 10 and choices[0] == (0, 1)
+    k = choices.index((1, 2)) + 1
+    plan = t.plan({"ppg@u0": {"op": "rows", "k": k, "comp": "zero"}})["u0"]
+    assert sorted(plan) == sorted(c for c in cells if c[1] in (1, 2))
+    out = sim(tmp_path, prune_instances(CODE, "top", {"u0": plan}), "r")
+    exact = sim(tmp_path, CODE, "e")
+    assert max(e[0] - o[0] for e, o in zip(exact, out)) == sum(1 << (i + j) for i, j in plan)
+    assert t.genes[0]["ops"] == [("depth", 7), ("rows", 10)]

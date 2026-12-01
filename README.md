@@ -37,7 +37,7 @@ Vivado is optional and used only for place-and-route sign-off.
 | `pyals_catalog` | Cone | One pyALS catalog rewrite applied to every LUT of the Cone |
 | `pyals_prune` | Cone | Low-significance LUTs forced to constant 0, one or several |
 | `out_prune` | Cone | Low bits of the relaxed bus forced to 0 |
-| `ppg_design` | Design | Anti-diagonal partial-product pruning of AxBench array multipliers (`UB1BPPG_*` cells): one depth for all of them, or with `--ppg-granularity instance` one gene per multiplier instance in the fan-in of the bounded relaxed signals (`--ppg-partial on`: cells dropped in weight order, so partial anti-diagonals; `--ppg-comp quarter`: dropped cells may be tied to 1 for a quarter of the dropped weight). Benchmark-specific: runs only when listed in `AXFPGA_TECHNIQUES`; the word-level `ppg` covers any `*` |
+| `ppg_design` | Design | Anti-diagonal partial-product pruning of AxBench array multipliers (`UB1BPPG_*` cells): one depth for all of them, or with `--ppg-granularity instance` one gene per multiplier instance in the fan-in of the bounded relaxed signals (`--ppg-partial on`: cells dropped in weight order, so partial anti-diagonals; `--ppg-comp quarter`: dropped cells may be tied to 1 for a quarter of the dropped weight; `--ppg-shapes diag+rows`: a gene may instead drop a run of partial-product rows). Benchmark-specific: runs only when listed in `AXFPGA_TECHNIQUES`; the word-level `ppg` covers any `*` |
 | `trunc_reg` | Design | Operand truncation of the arithmetic behind internal registers (`--through-registers`) |
 
 ### Goals
@@ -141,7 +141,7 @@ Environment variables (`axfpga/config.py`); command-line options override them.
 | `AXFPGA_FRONT_POINTS` | 0 | front points synthesized in the full design and reported |
 | `AXFPGA_THROUGH_REGISTERS` | 0 | also approximate arithmetic behind internal registers |
 | `AXFPGA_DEPTH_SLACK` | 0 | `*_wce` goals: logic levels allowed above the exact design's |
-| `AXFPGA_PPG_GRANULARITY`, `AXFPGA_PPG_PARTIAL`, `AXFPGA_PPG_COMP` | `design`, 0, `none` | `ppg_design` options (`--ppg-granularity`, `--ppg-partial`, `--ppg-comp`); design-level searches with more than one gene run NSGA-II (population at most 24) |
+| `AXFPGA_PPG_GRANULARITY`, `AXFPGA_PPG_PARTIAL`, `AXFPGA_PPG_COMP`, `AXFPGA_PPG_SHAPES` | `design`, 0, `none`, `diag` | `ppg_design` options (`--ppg-granularity`, `--ppg-partial`, `--ppg-comp`, `--ppg-shapes`); design-level searches with more than one gene run NSGA-II (population at most 24) |
 | `AXFPGA_CACHE_MAX_GB`, `AXFPGA_CACHE_MIN_FREE_GB` | 20, 5 | cache size cap (least recently used entries are pruned) and free space kept |
 | `AXFPGA_YOSYS_CPU_S` | 7200 | CPU-time limit of one Yosys run |
 | `AXFPGA_AXBENCH_ROOT` | `~/Downloads/axbench-verilog` | AxBench checkout |

@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
-from axfpga.config import GOALS, PPG_COMP, PPG_GRANULARITY, RunConfig
+from axfpga.config import GOALS, PPG_COMP, PPG_GRANULARITY, PPG_SHAPES, RunConfig
 from axfpga.cone_extractor import ConeExtractor
 from axfpga.estimator import FpgaEstimator
 from axfpga.pipeline import DesignSpec, _top_ports, run_design
@@ -200,6 +200,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                         help="ppg_design per instance: drop cells in weight order instead of whole anti-diagonals")
     parser.add_argument("--ppg-comp", choices=PPG_COMP, default=None,
                         help="ppg_design: tie dropped cells to 1 for a quarter of the dropped weight")
+    parser.add_argument("--ppg-shapes", choices=PPG_SHAPES, default=None,
+                        help="ppg_design per instance: also drop runs of partial-product rows")
 
     args = parser.parse_args(argv)
     logging.basicConfig(
@@ -227,7 +229,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                                   jobs=args.jobs or default_jobs(),
                                   through_registers=args.through_registers, ppg_granularity=args.ppg_granularity,
                                   ppg_partial=None if args.ppg_partial is None else args.ppg_partial == "on",
-                                  ppg_comp=args.ppg_comp),
+                                  ppg_comp=args.ppg_comp, ppg_shapes=args.ppg_shapes),
     )
     sys.stdout.flush()
     saved = os.dup(1)

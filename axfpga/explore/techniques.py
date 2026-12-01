@@ -25,7 +25,7 @@ def _short(key: str) -> str:
     return hashlib.sha1(key.encode()).hexdigest()[:12]
 
 
-COMP_OPS = ("trunc", "wire", "out")      # operators that take a correction constant
+COMP_OPS = ("trunc", "wire", "out", "depth", "cells", "rows")      # operators that take a correction constant
 
 
 class Technique:
@@ -241,7 +241,7 @@ class PpgDesignTechnique(Technique):
 
     def __init__(self, code: str, k_max: int, pruner: Any, top: Optional[str] = None,
                  instances: Optional[Dict[str, Sequence[Tuple[int, int]]]] = None, partial: bool = False,
-                 comp: bool = False):
+                 comp: bool = False, rows: bool = False):
         super().__init__()
         self.code, self.k_max, self.pruner, self.top = code, k_max, pruner, top
         self.instances = {p: list(c) for p, c in (instances or {}).items()}
@@ -253,10 +253,14 @@ class PpgDesignTechnique(Technique):
         self.hier = Hierarchy(code)
         self.method = "search"
         self.description = "partial-product pruning per multiplier instance" + (" (cells in weight order)" if partial else "")
+        self.row_choices: Dict[str, List[Tuple[int, int]]] = {}
         for p, cells in self.instances.items():
             mk = len(cells) if partial else max(i + j for i, j in cells) + 1
-            self.genes.append({"site": f"ppg@{p}", "op": "cells" if partial else "depth", "max_k": mk, "comp": comp,
-                               "kind": "ppg"})
+            gene = {"site": f"ppg@{p}", "op": "cells" if partial else "depth", "max_k": mk, "comp": comp, "kind": "ppg"}
+            if rows:
+                self.row_choices[p] = _row_choices(cells)
+                gene["ops"] = [(gene["op"], mk), ("rows", len(self.row_choices[p]))]
+            self.genes.append(gene)
             self.sites.append({"id": f"ppg@{p}", "kind": "ppg"})
 
     def size(self) -> int:
@@ -294,7 +298,13 @@ class PpgDesignTechnique(Technique):
             k = int(v.get("k", 0))
             if k <= 0:
                 continue
-            dropped = cells[:k] if v.get("op") == "cells" else [c for c in cells if c[0] + c[1] < k]
+            if v.get("op") == "rows":
+                j0, n = self.row_choices[p][min(k, len(self.row_choices[p])) - 1]
+                dropped = [c for c in cells if j0 <= c[1] < j0 + n]
+            elif v.get("op") == "cells":
+                dropped = cells[:k]
+            else:
+                dropped = [c for c in cells if c[0] + c[1] < k]
             ones = compensation(dropped) if v.get("comp", "zero") != "zero" else set()
             out[p] = {c: int(c in ones) for c in dropped}
         return out
@@ -316,9 +326,17 @@ class PpgDesignTechnique(Technique):
     def describe(self, genome: Dict[str, Any]) -> str:
         if not self.instances:
             return f"anti-diagonal depth {genome.get('k')}"
-        parts = [f"{sid[4:]}:{'cells' if v.get('op') == 'cells' else 'd'}{v['k']}{'/comp' if v.get('comp', 'zero') != 'zero' else ''}"
+        parts = [f"{sid[4:]}:{ {'cells': 'cells', 'rows': 'rows'}.get(v.get('op'), 'd')}{v['k']}{'/comp' if v.get('comp', 'zero') != 'zero' else ''}"
                  for sid, v in sorted(genome.items()) if isinstance(v, dict) and v.get("k", 0)]
         return ", ".join(parts) if parts else "exact"
+
+
+def _row_choices(cells: Sequence[Tuple[int, int]]) -> List[Tuple[int, int]]:
+    """(first row, rows) of every run of consecutive partial-product rows, lightest dropped weight first."""
+    rows = sorted({j for _, j in cells})
+    weight = {j: sum(1 << (i + j) for i, jj in cells if jj == j) for j in rows}
+    runs = [(j0, n) for a, j0 in enumerate(rows) for n in range(1, len(rows) - a + 1)]
+    return sorted(runs, key=lambda r: (sum(weight[j] for j in range(r[0], r[0] + r[1])), r))
 
 
 class RegTechnique(Technique):

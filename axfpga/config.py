@@ -60,7 +60,8 @@ PARETO_GOALS = {"lut_wce": ("luts", "wce"), "power_wce": ("power_mw", "wce"), "l
                 "power_med": ("power_mw", "med"), "lut_mred": ("luts", "mred"), "power_mred": ("power_mw", "mred")}
 GOALS = ("area", "power", "timing") + tuple(PARETO_GOALS)
 PPG_GRANULARITY = ("design", "instance")
-PPG_COMP = ("none", "quarter")   # Pareto goals: (cost metric, the error metric that gates)
+PPG_COMP = ("none", "quarter")
+PPG_SHAPES = ("diag", "diag+rows")   # Pareto goals: (cost metric, the error metric that gates)
 
 
 def goal_cost(goal: str) -> Optional[str]:
@@ -98,11 +99,12 @@ class RunConfig:
     ppg_granularity: str = "design"           # ppg_design: one depth for every multiplier, or one per "instance"
     ppg_partial: bool = False                 # per-instance genes count cells in weight order (partial anti-diagonals)
     ppg_comp: str = "none"                    # "quarter": dropped cells may be tied to 1 for a quarter of their weight
+    ppg_shapes: str = "diag"                  # "diag+rows": per-instance genes may also drop runs of partial-product rows
 
     def __post_init__(self) -> None:
         if self.goal not in GOALS:
             raise ValueError(f"goal {self.goal!r}: expected one of {', '.join(GOALS)}")
-        for name, ok in (("ppg_granularity", PPG_GRANULARITY), ("ppg_comp", PPG_COMP)):
+        for name, ok in (("ppg_granularity", PPG_GRANULARITY), ("ppg_comp", PPG_COMP), ("ppg_shapes", PPG_SHAPES)):
             if getattr(self, name) not in ok:
                 raise ValueError(f"{name} {getattr(self, name)!r}: expected one of {', '.join(ok)}")
 
@@ -118,7 +120,8 @@ class RunConfig:
                                 ("lut_budget_fe", "AXFPGA_LUT_BUDGET_FE", int), ("lut_points", "AXFPGA_LUT_POINTS", int),
                                 ("tries", "AXFPGA_TRIES", int), ("front_points", "AXFPGA_FRONT_POINTS", int),
                                 ("depth_slack", "AXFPGA_DEPTH_SLACK", int),
-                                ("ppg_granularity", "AXFPGA_PPG_GRANULARITY", str), ("ppg_comp", "AXFPGA_PPG_COMP", str)):
+                                ("ppg_granularity", "AXFPGA_PPG_GRANULARITY", str), ("ppg_comp", "AXFPGA_PPG_COMP", str),
+                                ("ppg_shapes", "AXFPGA_PPG_SHAPES", str)):
             if env.get(var, "").strip():
                 kw[name] = conv(env[var].strip())
         techs = tuple(t.strip() for t in env.get("AXFPGA_TECHNIQUES", "").split(",") if t.strip())
