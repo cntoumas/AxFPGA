@@ -58,7 +58,9 @@ def vivado_bin() -> str:
 
 PARETO_GOALS = {"lut_wce": ("luts", "wce"), "power_wce": ("power_mw", "wce"), "lut_med": ("luts", "med"),
                 "power_med": ("power_mw", "med"), "lut_mred": ("luts", "mred"), "power_mred": ("power_mw", "mred")}
-GOALS = ("area", "power", "timing") + tuple(PARETO_GOALS)   # Pareto goals: (cost metric, the error metric that gates)
+GOALS = ("area", "power", "timing") + tuple(PARETO_GOALS)
+PPG_GRANULARITY = ("design", "instance")
+PPG_COMP = ("none", "quarter")   # Pareto goals: (cost metric, the error metric that gates)
 
 
 def goal_cost(goal: str) -> Optional[str]:
@@ -93,10 +95,16 @@ class RunConfig:
     front_points: int = 0                     # Cone front points synthesized in the full design and reported
     no_exact_fallback: bool = False           # no design within the limits: keep the least-violating one that saves
     depth_slack: int = 0                      # *_wce gates: logic levels allowed above the exact design's
+    ppg_granularity: str = "design"           # ppg_design: one depth for every multiplier, or one per "instance"
+    ppg_partial: bool = False                 # per-instance genes count cells in weight order (partial anti-diagonals)
+    ppg_comp: str = "none"                    # "quarter": dropped cells may be tied to 1 for a quarter of their weight
 
     def __post_init__(self) -> None:
         if self.goal not in GOALS:
             raise ValueError(f"goal {self.goal!r}: expected one of {', '.join(GOALS)}")
+        for name, ok in (("ppg_granularity", PPG_GRANULARITY), ("ppg_comp", PPG_COMP)):
+            if getattr(self, name) not in ok:
+                raise ValueError(f"{name} {getattr(self, name)!r}: expected one of {', '.join(ok)}")
 
     @classmethod
     def from_env(cls, **overrides: Any) -> "RunConfig":
@@ -109,7 +117,8 @@ class RunConfig:
                                 ("population", "AXFPGA_POPULATION", int), ("islands", "AXFPGA_ISLANDS", int),
                                 ("lut_budget_fe", "AXFPGA_LUT_BUDGET_FE", int), ("lut_points", "AXFPGA_LUT_POINTS", int),
                                 ("tries", "AXFPGA_TRIES", int), ("front_points", "AXFPGA_FRONT_POINTS", int),
-                                ("depth_slack", "AXFPGA_DEPTH_SLACK", int)):
+                                ("depth_slack", "AXFPGA_DEPTH_SLACK", int),
+                                ("ppg_granularity", "AXFPGA_PPG_GRANULARITY", str), ("ppg_comp", "AXFPGA_PPG_COMP", str)):
             if env.get(var, "").strip():
                 kw[name] = conv(env[var].strip())
         techs = tuple(t.strip() for t in env.get("AXFPGA_TECHNIQUES", "").split(",") if t.strip())
@@ -119,6 +128,8 @@ class RunConfig:
             kw["prove"] = env["AXFPGA_PROVE"].strip() not in ("0", "false", "no", "off")
         if env.get("AXFPGA_NO_EXACT_FALLBACK", "").strip():
             kw["no_exact_fallback"] = env["AXFPGA_NO_EXACT_FALLBACK"].strip() not in ("0", "false", "no", "off")
+        if env.get("AXFPGA_PPG_PARTIAL", "").strip():
+            kw["ppg_partial"] = env["AXFPGA_PPG_PARTIAL"].strip() not in ("0", "false", "no", "off")
         if env.get("AXFPGA_THROUGH_REGISTERS", "").strip():
             kw["through_registers"] = env["AXFPGA_THROUGH_REGISTERS"].strip() not in ("0", "false", "no", "off")
         kw.update({k: v for k, v in overrides.items() if v is not None})

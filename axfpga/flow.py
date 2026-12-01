@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
-from axfpga.config import GOALS, RunConfig
+from axfpga.config import GOALS, PPG_COMP, PPG_GRANULARITY, RunConfig
 from axfpga.cone_extractor import ConeExtractor
 from axfpga.estimator import FpgaEstimator
 from axfpga.pipeline import DesignSpec, _top_ports, run_design
@@ -194,6 +194,12 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     parser.add_argument("-j", "--jobs", type=int, default=None, help="Parallel evaluations (default: up to 8)")
     parser.add_argument("--through-registers", action="store_true", default=None,
                         help="Also approximate arithmetic behind internal registers (bounded verification)")
+    parser.add_argument("--ppg-granularity", choices=PPG_GRANULARITY, default=None,
+                        help="ppg_design: one depth for every multiplier, or one per multiplier instance")
+    parser.add_argument("--ppg-partial", choices=("off", "on"), default=None,
+                        help="ppg_design per instance: drop cells in weight order instead of whole anti-diagonals")
+    parser.add_argument("--ppg-comp", choices=PPG_COMP, default=None,
+                        help="ppg_design: tie dropped cells to 1 for a quarter of the dropped weight")
 
     args = parser.parse_args(argv)
     logging.basicConfig(
@@ -219,7 +225,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         config=RunConfig.from_env(goal=args.goal, algorithm=args.algorithm, budget_fe=args.budget,
                                   budget_s=args.time_budget, seed=args.search_seed,
                                   jobs=args.jobs or default_jobs(),
-                                  through_registers=args.through_registers),
+                                  through_registers=args.through_registers, ppg_granularity=args.ppg_granularity,
+                                  ppg_partial=None if args.ppg_partial is None else args.ppg_partial == "on",
+                                  ppg_comp=args.ppg_comp),
     )
     sys.stdout.flush()
     saved = os.dup(1)

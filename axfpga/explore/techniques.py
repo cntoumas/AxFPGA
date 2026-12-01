@@ -230,41 +230,95 @@ class CatalogTechnique(Technique):
 
 
 class PpgDesignTechnique(Technique):
-    """Anti-diagonal pruning depth of every array multiplier of the design (UB1BPPG cells), one integer."""
+    """Anti-diagonal pruning of the design's array multipliers (UB1BPPG cells): one depth for all of them, or a
+    gene per multiplier instance (depth, or cells dropped in weight order with ``partial``), with optional
+    compensation (dropped cells tied to 1 for a quarter of the dropped weight)."""
 
     name = "ppg_design"
     level = "design"
     method = "bisect"
     description = "partial-product pruning of the design's array multipliers (anti-diagonal depth)"
 
-    def __init__(self, code: str, k_max: int, pruner: Any):
+    def __init__(self, code: str, k_max: int, pruner: Any, top: Optional[str] = None,
+                 instances: Optional[Dict[str, Sequence[Tuple[int, int]]]] = None, partial: bool = False,
+                 comp: bool = False):
         super().__init__()
-        self.code, self.k_max, self.pruner = code, k_max, pruner
+        self.code, self.k_max, self.pruner, self.top = code, k_max, pruner, top
+        self.instances = {p: list(c) for p, c in (instances or {}).items()}
         self.sites = []
-        self.genes = [{"site": "ppg@design", "op": "ppg", "max_k": k_max, "comp": False, "kind": "ppg"}]
+        if not self.instances:
+            self.genes = [{"site": "ppg@design", "op": "ppg", "max_k": k_max, "comp": False, "kind": "ppg"}]
+            return
+        from axfpga.ppg_instances import Hierarchy
+        self.hier = Hierarchy(code)
+        self.method = "search"
+        self.description = "partial-product pruning per multiplier instance" + (" (cells in weight order)" if partial else "")
+        for p, cells in self.instances.items():
+            mk = len(cells) if partial else max(i + j for i, j in cells) + 1
+            self.genes.append({"site": f"ppg@{p}", "op": "cells" if partial else "depth", "max_k": mk, "comp": comp,
+                               "kind": "ppg"})
+            self.sites.append({"id": f"ppg@{p}", "kind": "ppg"})
 
     def size(self) -> int:
-        return self.k_max
+        return super().size() if self.instances else self.k_max
 
     def all_genomes(self) -> Iterable[Dict[str, Any]]:
+        if self.instances:
+            yield from super().all_genomes()
+            return
         for k in range(1, self.k_max + 1):
             yield {"k": k}
 
     def single_site_genomes(self, ks_per_site: int = 2) -> List[Dict[str, Any]]:
-        return []
+        """Every instance at the same whole-diagonal depth (the single-depth points), every other depth."""
+        if not self.instances:
+            return []
+        from axfpga.ppg_instances import diagonal_cells
+        out = []
+        for d in range(1, self.k_max + 1, 2):
+            g = {}
+            for gene, cells in zip(self.genes, self.instances.values()):
+                k = diagonal_cells(cells, d) if gene["op"] == "cells" else d
+                if 0 < k <= gene["max_k"]:
+                    g[gene["site"]] = {"op": gene["op"], "k": k, "comp": "zero"}
+            if g:
+                out.append(g)
+        return out
+
+    def plan(self, genome: Dict[str, Any]) -> Dict[str, Dict[Tuple[int, int], int]]:
+        """Instance path -> {dropped cell: constant}."""
+        from axfpga.ppg_instances import compensation, diagonal_cells
+        out = {}
+        for p, cells in self.instances.items():
+            v = genome.get(f"ppg@{p}") or {}
+            k = int(v.get("k", 0))
+            if k <= 0:
+                continue
+            dropped = cells[:k] if v.get("op") == "cells" else [c for c in cells if c[0] + c[1] < k]
+            ones = compensation(dropped) if v.get("comp", "zero") != "zero" else set()
+            out[p] = {c: int(c in ones) for c in dropped}
+        return out
 
     def materialize(self, genomes: Dict[str, Dict[str, Any]], out_dir: Path) -> Dict[str, Path]:
         out_dir.mkdir(parents=True, exist_ok=True)
         out = {}
         for name, g in genomes.items():
-            code, _ = self.pruner.prune_code_ppg(self.code, int(g["k"]))
+            if self.instances:
+                from axfpga.ppg_instances import prune_instances
+                code = prune_instances(self.code, self.top, self.plan(g), self.hier)
+            else:
+                code, _ = self.pruner.prune_code_ppg(self.code, int(g["k"]))
             p = out_dir / f"{name}.v"
             p.write_text(code)
             out[name] = p
         return out
 
     def describe(self, genome: Dict[str, Any]) -> str:
-        return f"anti-diagonal depth {genome.get('k')}"
+        if not self.instances:
+            return f"anti-diagonal depth {genome.get('k')}"
+        parts = [f"{sid[4:]}:{'cells' if v.get('op') == 'cells' else 'd'}{v['k']}{'/comp' if v.get('comp', 'zero') != 'zero' else ''}"
+                 for sid, v in sorted(genome.items()) if isinstance(v, dict) and v.get("k", 0)]
+        return ", ".join(parts) if parts else "exact"
 
 
 class RegTechnique(Technique):

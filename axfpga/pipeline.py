@@ -847,6 +847,21 @@ def _search_limits(d: Prepared) -> Tuple[Dict[str, float], str]:
 NO_CONE_PROOF = "N/A (design-level technique; errors measured on application stream)"
 BENCHMARK_SPECIFIC = ("ppg_design",)      # matches AxBench's UB1BPPG_* cells by name: opt-in through AXFPGA_TECHNIQUES
 DESIGN_BUDGET_FE = 300
+DESIGN_POPULATION = 24
+
+
+def _ppg_instances(d: Prepared, bench: Dict[str, Any], code: str, cfg: RunConfig) -> Optional[Dict[str, List[Any]]]:
+    """Multiplier instances in the fan-in of the bounded relaxed signals with their cells; None: one depth for all."""
+    if cfg.ppg_granularity != "instance":
+        return None
+    from axfpga.ppg_instances import Hierarchy, fanin_instances
+    h = Hierarchy(code)
+    mults = h.multipliers(d.top)
+    targets = [x.name for x in bounded(d.signals)] or [bench["relax_wire"]]
+    keep = fanin_instances([d.exact_top_v], d.top, targets, mults)
+    logger.info("[Explore] ppg_design per instance: %d of %d multipliers in the relaxed fan-in (%s)", len(keep),
+                len(mults), ", ".join(sorted(keep)) or "-")
+    return {p: h.matrix(mults[p]) for p in sorted(keep)}
 
 
 def _whole_design_key(a: Attempt, goal: str) -> Tuple[Any, ...]:
@@ -1058,15 +1073,23 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
             dev.configure(cfg.goal, primary, cfg.depth_slack)
             info["design_stimulus"] = dev.stimulus
             techs: List[Any] = []
-            if ppgs and want("ppg_design"):
+            inst = _ppg_instances(d, bench, exact_code, cfg) if ppgs and want("ppg_design") else None
+            if ppgs and want("ppg_design") and inst != {}:
                 k_max = max(i + j for i, j in ppgs) + 1
-                techs.append(PpgDesignTechnique(exact_code, k_max, PpgPruner(work_dir=ex_dir / "main" / "ppg")))
+                techs.append(PpgDesignTechnique(exact_code, k_max, PpgPruner(work_dir=ex_dir / "main" / "ppg"), top=d.top,
+                                                instances=inst, partial=cfg.ppg_partial, comp=cfg.ppg_comp == "quarter"))
             if reg_sites and want("trunc_reg"):
                 techs.append(RegTechnique([str(f) for f in d.annotated_files], d.top, reg_sites))
-            # whole-design evaluations are slow and have one objective: tabu search on a smaller budget
-            design_cfg = dataclasses.replace(cfg, algorithm="OriginalTS" if cfg.algorithm == "NSGA2" else cfg.algorithm,
-                                             budget_fe=min(cfg.budget_fe, DESIGN_BUDGET_FE))
-            for s in explore(techs, {"design": dev}, ex_dir / "main", design_cfg, primary):
+            summaries: List[Dict[str, Any]] = []
+            for t in techs:
+                # whole-design evaluations are slow: smaller budget; tabu search for a single gene
+                multi = len(t.genes) > 1 and cfg.algorithm == "NSGA2"
+                design_cfg = dataclasses.replace(
+                    cfg, algorithm=cfg.algorithm if multi or cfg.algorithm != "NSGA2" else "OriginalTS",
+                    budget_fe=min(cfg.budget_fe, DESIGN_BUDGET_FE),
+                    population=min(cfg.population, DESIGN_POPULATION) if multi else cfg.population)
+                summaries += explore([t], {"design": dev}, ex_dir / "main", design_cfg, primary)
+            for s in summaries:
                 if cfg.goal in WCE_GOALS:
                     rows = [r for r in _archive(s) if r.get("objectives") is not None and r["objectives"][0] < dev.base_objectives[0]]
                     fronts.append((s, rows))
