@@ -22,7 +22,7 @@ from axfpga.certification import certification_record
 from axfpga import cache
 from axfpga.operators.core import ARITH
 from axfpga.acceptance import ACCEPTED, PASSED, Acceptance, Attempt, Measurement, Tools, cost, figures
-from axfpga.config import RunConfig, yosys_cmd
+from axfpga.config import RunConfig, goal_cost, goal_error, yosys_cmd
 from axfpga.estimator import FpgaEstimator
 from axfpga.explore.design import DesignEvaluator
 from axfpga.explore.evaluate import LOWER_METRICS, WCE_GOALS, ConeEvaluator, error_metrics, remap
@@ -39,7 +39,7 @@ from axfpga.quality.attrs import WireQuality
 from axfpga.quality.formats import NumberFormat
 from axfpga.quality.metrics import error_stats as decoded_error_stats
 from axfpga.expose import expose_cone_ports, expose_probe_shell, expose_wires, port_name
-from axfpga.signals import _single, bounded, flat_errors, flat_limits, signals_from_meta
+from axfpga.signals import METRIC_KEY, _single, bounded, flat_errors, flat_limits, signals_from_meta
 from axfpga.reintegrator import Reintegrator
 from axfpga.verifier import FormalControlVerifier, FormalWceVerifier, MiterVerifier
 
@@ -476,15 +476,22 @@ def _prepare(spec: DesignSpec, estimator: FpgaEstimator, cfg: RunConfig, work_di
     ports = _with_meta_ports(ports, meta, bench["clock"], bench["reset"], bench["reset_active_low"])
     signals = signals_from_meta(meta) if bench["annotated"] else []
     signals = [] if not signals or _single(signals) else signals
+    goal_metric = goal_error(cfg.goal)
+    if goal_metric:                        # the goal's metric wins over the annotated one
+        bench["metric"] = goal_metric.upper()
+        signals = [dataclasses.replace(s, metric=goal_metric.upper()) if s.kind != "fallback" else s for s in signals]
     evaluators: Dict[str, Any] = {}
     if signals:
         evaluators = _quality_evaluators(spec, bench, meta, ports, signals)
+        for s in bounded(signals):
+            evaluators[s.name]._quality = evaluators[s.name].quality.gating(_metric_key(s.metric), s.bound)
         evaluator = evaluator or stimulus_owner(evaluators)
         quality = evaluator.quality
     else:
         if evaluator is None:
             evaluator = _quality_evaluator(spec, bench, meta, ports)
-        quality = _resolve_quality(evaluator, bench)
+        quality = _resolve_quality(evaluator, bench).gating(_metric_key(bench["metric"]), bench["bound"])
+        evaluator._quality = quality
     vectors, ctx = evaluator.build_stimulus(spec.id)
     extra = [(port_name(x.name), x.width) for x in signals if x.kind == "internal"]
     sim_kw = dict(top=top_mod, inputs=ports["inputs"], outputs=list(ports["outputs"]) + extra, work_dir=app_dir,
@@ -508,6 +515,11 @@ def _prepare(spec: DesignSpec, estimator: FpgaEstimator, cfg: RunConfig, work_di
                     through=meta.get("through_registers") if through else None, ports=ports, evaluator=evaluator,
                     quality=quality, vectors=vectors, ctx=ctx, sim_kw=sim_kw, skip=16 if ports["clk"] else 0,
                     exact_sim=exact_sim, signals=signals, evaluators=evaluators)
+
+
+def _metric_key(metric: Any) -> str:
+    """Error key of an annotated metric name (WCE -> wce); WCE when not set."""
+    return METRIC_KEY.get(str(metric or "WCE").upper(), "wce")
 
 
 def _sim_copy(signals: List[Any], cone_module: Optional[str], top: str, top_v: Path, out_dir: Path, tag: str) -> Path:
@@ -638,7 +650,7 @@ def _tools(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig) -> Tools:
         return _formal_checks(d.exact_top_v, top_v, d.exact_cone, cone_a, d.cone_meta, d.top, check_wce=wce_metric,
                               timeout=cfg.formal_timeout_s)
 
-    pvecs = _power_vectors(d) if cfg.goal == "power_wce" else None
+    pvecs = _power_vectors(d) if goal_cost(cfg.goal) == "power_mw" else None
 
     def power(map_v: Path, map_j: Path, tag: str) -> Optional[float]:
         try:
@@ -662,11 +674,11 @@ def run_design(spec: Union[DesignSpec, Dict[str, Any]], estimator: FpgaEstimator
     acc = Acceptance(d.exact_res, _tools(d, estimator, cfg), cfg.goal, cfg.depth_slack)
     attempts: List[Attempt] = []
     cone_est = cone_estimator or FpgaEstimator(family="xc7", device=FPGA_DEVICE, nodsp=getattr(estimator, "nodsp", False))
-    exact_power = acc.tools.power(d.exact_map_v, d.exact_map_j, "exact") if cfg.goal == "power_wce" else 0.0
+    exact_power = acc.tools.power(d.exact_map_v, d.exact_map_j, "exact") if goal_cost(cfg.goal) == "power_mw" else 0.0
     if exact_power is None:
         accepted, fallback_reason, exploration = None, "the power of the exact design could not be estimated", None
     else:
-        if cfg.goal == "power_wce":
+        if goal_cost(cfg.goal) == "power_mw":
             acc.exact_res = dict(d.exact_res, power_mw=exact_power)
         accepted, fallback_reason, exploration = _explore_stage(d, cfg, acc, estimator, cone_est, attempts)
     return _report(d, estimator, cfg, accepted, fallback_reason, exploration, attempts)
@@ -823,9 +835,10 @@ def _design_probe(d: Prepared, work: Path) -> DesignProbe:
 def _search_limits(d: Prepared) -> Tuple[Dict[str, float], str]:
     """Lower-is-better limits of the search and its primary error key (nerr for several measured points)."""
     def lower(q: QualitySpec) -> Dict[str, float]:
-        return {c.metric: c.threshold for c in q.constraints if c.metric in LOWER_METRICS and c.op in ("<=", "<")}
+        return {c.metric: c.threshold for c in q.constraints
+                if c.metric in LOWER_METRICS and c.op in ("<=", "<") and q.gates(c.metric)}
     if not d.multi:
-        return lower(d.quality), ("med" if str(d.bench["metric"]).upper() == "MED" else "wce")
+        return lower(d.quality), _metric_key(d.bench["metric"])
     limits = flat_limits(d.signals, {n: lower(ev.quality) for n, ev in d.evaluators.items()})
     limits["nerr"] = 1.0
     return limits, "nerr"
@@ -839,11 +852,13 @@ DESIGN_BUDGET_FE = 300
 def _whole_design_key(a: Attempt, goal: str) -> Tuple[Any, ...]:
     """Order of accepted attempts of different pools, on whole-design numbers."""
     depth = a.res.get("logic_levels") or 0
-    if goal == "lut_wce":
-        return (a.res["total_luts"], a.measured.errs["wce"], a.candidate)
-    if goal == "power_wce":
-        return (a.res["power_mw"], a.measured.errs["wce"], a.candidate)
-    return ((depth, a.cost) if goal == "timing" else (a.cost, depth)) + (a.measured.errs["wce"], a.candidate)
+    errs = a.measured.errs
+    err = errs.get("nerr", errs.get(goal_error(goal) or "wce", errs.get("wce", 0.0)))
+    if goal_cost(goal) == "luts":
+        return (a.res["total_luts"], err, a.candidate)
+    if goal_cost(goal) == "power_mw":
+        return (a.res["power_mw"], err, a.candidate)
+    return ((depth, a.cost) if goal == "timing" else (a.cost, depth)) + (err, a.candidate)
 
 
 def _walk(rows: List[Dict[str, Any]], check, acc: Acceptance, tries: int, primary: str) -> Tuple[Optional[Attempt], Dict[str, Any]]:
@@ -964,7 +979,7 @@ def _design_front(d: Prepared, fronts: List[Tuple[Dict[str, Any], List[Dict[str,
                        wce=m.errs["wce"], med=m.errs["med"], mred_pct=m.errs["mred"] * 100.0,
                        wce_pct=round(100.0 * m.errs["wce"] / ((1 << out_bits) - 1), 6) if out_bits else None,
                        app_value=m.app["value"], meets_limits=not m.violations, violations=m.violations[:3])
-            if cfg.goal == "power_wce":
+            if goal_cost(cfg.goal) == "power_mw":
                 pw = acc.tools.power(vdir / "approx_mapped.v", vdir / "approx_mapped.json", f"front_{i}")
                 rec.update(power_mw=pw, saved_power_pct=None if pw is None else _pct_saved(acc.exact_res["power_mw"], pw))
         except Exception as exc:
@@ -1001,7 +1016,7 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
                     raise RuntimeError(f"design probe unavailable with several relaxed signals: {exc}")
                 logger.warning("design probe unavailable (%s): the search measures the error on the Cone output", exc)
             cev = ConeEvaluator(d.cone_v, d.cone_meta, ex_dir / "main" / "cone", cone_estimator, limits, probe=probe,
-                                design_power_vectors=_power_vectors(d) if cfg.goal == "power_wce" else None)
+                                design_power_vectors=_power_vectors(d) if goal_cost(cfg.goal) == "power_mw" else None)
             cev.configure(cfg.goal, primary, cfg.depth_slack)
             cev.parts = int(d.meta.get("parts") or 1)
             if cev.cost_scope == "design":
@@ -1038,7 +1053,7 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
                                   lambda src, out: _normalize_rtl(_sim_copy(d.signals, None, d.top, src, out.parent, out.stem),
                                                                   d.top, out),
                                   acc.exact_res, vectors=d.vectors,
-                                  power_vectors=_power_vectors(d) if cfg.goal == "power_wce" else None,
+                                  power_vectors=_power_vectors(d) if goal_cost(cfg.goal) == "power_mw" else None,
                                   points=points, signals=d.signals)
             dev.configure(cfg.goal, primary, cfg.depth_slack)
             info["design_stimulus"] = dev.stimulus

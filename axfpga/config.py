@@ -56,7 +56,19 @@ def vivado_bin() -> str:
     return os.environ.get("AXFPGA_VIVADO", "vivado")
 
 
-GOALS = ("area", "power", "timing", "lut_wce", "power_wce")   # *_wce: Pareto search on (LUTs or power, primary error)
+PARETO_GOALS = {"lut_wce": ("luts", "wce"), "power_wce": ("power_mw", "wce"), "lut_med": ("luts", "med"),
+                "power_med": ("power_mw", "med"), "lut_mred": ("luts", "mred"), "power_mred": ("power_mw", "mred")}
+GOALS = ("area", "power", "timing") + tuple(PARETO_GOALS)   # Pareto goals: (cost metric, the error metric that gates)
+
+
+def goal_cost(goal: str) -> Optional[str]:
+    """Cost metric of a Pareto goal (luts or power_mw); None for area, power and timing."""
+    return PARETO_GOALS.get(goal, (None, None))[0]
+
+
+def goal_error(goal: str) -> Optional[str]:
+    """Error metric that gates a Pareto goal; None for area, power and timing (they gate on the annotated metric)."""
+    return PARETO_GOALS.get(goal, (None, None))[1]
 
 
 @dataclass(frozen=True)

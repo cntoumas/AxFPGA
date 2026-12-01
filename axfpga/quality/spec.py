@@ -53,6 +53,7 @@ def _is_lower(name: str) -> bool:
 @dataclass(frozen=True)
 class QualitySpec:
     constraints: Tuple[Constraint, ...]
+    gate: Optional[Tuple[str, ...]] = None     # metrics whose failures reject; None: every constraint
 
     # ------------------------------------------------------------------ construction
     @classmethod
@@ -112,8 +113,19 @@ class QualitySpec:
 
     def with_wce(self, bound: float) -> "QualitySpec":
         """Same constraints with the wce<= threshold replaced (--bound overrides the attribute)."""
-        return QualitySpec(tuple(dataclasses.replace(c, threshold=float(bound), text=f"wce<={bound:g}") if c.metric == "wce" else c
-                                 for c in self.constraints))
+        return dataclasses.replace(self, constraints=tuple(
+            dataclasses.replace(c, threshold=float(bound), text=f"wce<={bound:g}") if c.metric == "wce" else c
+            for c in self.constraints))
+
+    def gating(self, metric: str, bound: Optional[float] = None) -> "QualitySpec":
+        """Only ``metric`` rejects; the other constraints are reported. A missing constraint on it takes ``bound``."""
+        cs = self.constraints
+        if self.get(metric) is None and bound is not None:
+            cs = cs + (Constraint(metric, "<=", float(bound), (), f"{metric}<={bound:g}"),)
+        return dataclasses.replace(self, constraints=cs, gate=(metric,))
+
+    def gates(self, metric: str) -> bool:
+        return self.gate is None or metric in self.gate
 
     # ------------------------------------------------------------------ queries
     def get(self, metric: str) -> Optional[Constraint]:
@@ -182,10 +194,10 @@ class QualitySpec:
             ok = c.holds(v)
             recs.append({"metric": c.metric, "op": c.op, "threshold": c.threshold,
                          "value": None if (isinstance(v, float) and not math.isfinite(v)) else v, "pass": ok})
-            if ok:
+            if ok or not self.gates(c.metric):
                 continue
             fails.append(self._message(c, v, app))
-        if self.get("app") is None and app is not None and app.get("pass") is False:
+        if self.get("app") is None and self.gates("app") and app is not None and app.get("pass") is False:
             # duck-typed evaluator that supplies its own verdict (legacy axbench_apps)
             if not any(r["metric"] in self.builtin_metrics() and not r["pass"] for r in recs):
                 fails.append(f"{app['name']} {_fmt(app['value'], 3)} {app['unit']} fails {app['threshold']}")

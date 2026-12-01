@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from axfpga.config import PARETO_GOALS, goal_cost
+
 logger = logging.getLogger("axfpga.acceptance")
 
 DSP_LC_WEIGHT = 20
@@ -46,9 +48,9 @@ def improves(res: Dict[str, Any], exact: Dict[str, Any], goal: str = "area", dep
     """The first gate: area must be saved; the *_wce goals also keep LC, LUT, DSP and depth no worse."""
     if goal == "area":
         return saves(res, exact)
-    if goal == "lut_wce":
+    if goal_cost(goal) == "luts":
         return res["total_luts"] < exact["total_luts"] and not regressions(figures(res), figures(exact), depth_slack)
-    if goal == "power_wce":
+    if goal_cost(goal) == "power_mw":
         return (res.get("power_mw") is not None and res["power_mw"] < exact["power_mw"]
                 and not regressions(figures(res), figures(exact), depth_slack))
     if res["dsps"] > exact["dsps"] or cost(res) > cost(exact):
@@ -59,7 +61,7 @@ def improves(res: Dict[str, Any], exact: Dict[str, Any], goal: str = "area", dep
 
 
 def no_savings_reason(res: Dict[str, Any], exact: Dict[str, Any], goal: str = "area", depth_slack: int = 0) -> str:
-    if goal in ("lut_wce", "power_wce"):
+    if goal in PARETO_GOALS:
         worse = regressions(figures(res), figures(exact), depth_slack)
         if worse:
             return "no top-level savings: worse than the exact design (" + ", ".join(worse) + ")"
@@ -157,7 +159,7 @@ class Acceptance:
         a = Attempt(label, variant, Path(top_v), Path(work) / "approx_mapped.v", Path(work) / "approx_mapped.json",
                     cone_v, info=dict(info or {}))
         a.res = self.tools.synth(a.top_v, a.map_v, a.map_j)
-        if self.goal == "power_wce":
+        if goal_cost(self.goal) == "power_mw":
             a.res = dict(a.res, power_mw=self.tools.power(a.map_v, a.map_j, key))
         a.savings_ok = improves(a.res, self.exact_res, self.goal, self.depth_slack)
         if not a.savings_ok:

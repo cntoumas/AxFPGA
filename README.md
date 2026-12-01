@@ -48,6 +48,10 @@ Vivado is optional and used only for place-and-route sign-off.
 | `power` | same | lowest power that does not cost area |
 | `timing` | same | shallowest logic that does not cost area |
 | `lut_wce` | LUTs, primary error | fewest LUTs; up to `AXFPGA_FRONT_POINTS` front points are also synthesized in the full design and reported |
+| `power_wce` | power, WCE | lowest power |
+| `lut_med`, `lut_mred`, `power_med`, `power_mred` | LUTs or power, MED or MRED | as above, on the named error |
+
+Only the error metric of the goal rejects a design: under `lut_wce` only WCE, under `lut_med` only MED. The other `axc_quality` constraints are checked and reported in `quality`, but do not reject. `area`, `power` and `timing` gate on the annotated metric (`axc_metric`, WCE by default). With several relaxed signals, the goal's metric applies to every signal's `axc_bound`.
 
 ## Annotation example
 
@@ -124,7 +128,7 @@ Environment variables (`axfpga/config.py`); command-line options override them.
 
 | Variable | Default | Meaning |
 |:--|:--|:--|
-| `AXFPGA_GOAL` | `area` | `area`, `power`, `timing`, `lut_wce` or `power_wce` |
+| `AXFPGA_GOAL` | `area` | `area`, `power`, `timing`, `lut_wce`, `power_wce`, `lut_med`, `power_med`, `lut_mred` or `power_mred` |
 | `AXFPGA_ALGORITHM` | `NSGA2` | also `PMOTS`, `random`, `OriginalTS`, `greedy` and others in `axfpga/explore/search.py` |
 | `AXFPGA_BUDGET_FE`, `AXFPGA_BUDGET_S` | 1000, 1800 | evaluations and seconds of the joint search |
 | `AXFPGA_POPULATION` | 40 | population size |

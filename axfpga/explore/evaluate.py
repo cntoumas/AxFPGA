@@ -20,7 +20,7 @@ from axfpga import cache
 from axfpga.acceptance import cost, figures, regressions
 from axfpga.activity_power import estimate_dynamic_power, run_vector_sim
 from axfpga.cone_interface import parse_cone_interface
-from axfpga.config import xilinx_sim_lib, yosys_cmd
+from axfpga.config import PARETO_GOALS, xilinx_sim_lib, yosys_cmd
 from axfpga.dsp_guard import dsp_used, same_function
 from axfpga.estimator import FALLBACKS, FpgaEstimator
 
@@ -44,7 +44,7 @@ def context_max_s() -> float:
     return float(v) if v else CONTEXT_MAX_S
 
 
-WCE_GOALS = {"lut_wce": "luts", "power_wce": "power_mw"}     # Pareto goals on (metric, primary error)
+WCE_GOALS = {g: c for g, (c, _) in PARETO_GOALS.items()}     # Pareto goals on (cost metric, primary error)
 
 
 def wce_objectives(rec: Dict[str, Any], metric: str, primary: str, base: Dict[str, Any]) -> Tuple[float, float, float]:
