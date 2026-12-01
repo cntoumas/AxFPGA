@@ -848,7 +848,6 @@ def _search_limits(d: Prepared) -> Tuple[Dict[str, float], str]:
 
 NO_CONE_PROOF = "N/A (design-level technique; errors measured on application stream)"
 BENCHMARK_SPECIFIC = ("ppg_design",)      # matches AxBench's UB1BPPG_* cells by name: opt-in through AXFPGA_TECHNIQUES
-DESIGN_BUDGET_FE = 300
 DESIGN_POPULATION = 24
 
 
@@ -1089,14 +1088,20 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
                 multi = len(t.genes) > 1 and cfg.algorithm == "NSGA2"
                 design_cfg = dataclasses.replace(
                     cfg, algorithm=cfg.algorithm if multi or cfg.algorithm != "NSGA2" else "OriginalTS",
-                    budget_fe=min(cfg.budget_fe, DESIGN_BUDGET_FE),
+                    budget_fe=min(cfg.budget_fe, cfg.design_budget_fe),
                     population=min(cfg.population, DESIGN_POPULATION) if multi else cfg.population)
                 summaries += explore([t], {"design": dev}, ex_dir / "main", design_cfg, primary)
             for s in summaries:
                 if cfg.goal in WCE_GOALS:
                     rows = [r for r in _archive(s) if r.get("objectives") is not None and r["objectives"][0] < dev.base_objectives[0]]
                     fronts.append((s, rows))
-                    pools.append((s, sorted((r for r in rows if _within(r, limits)), key=lambda r: goal_key(r, cfg.goal, primary))))
+                    ok = sorted((r for r in rows if _within(r, limits)), key=lambda r: goal_key(r, cfg.goal, primary))
+                    uniform = [r for r in ok if r.get("phase") == "sweep"] if s["technique"] == "ppg_design" else []
+                    if uniform:
+                        # the single-depth points are checked on their own, so a rejected per-instance point never hides them
+                        pools.append((dict(s), uniform))
+                        ok = [r for r in ok if r.get("phase") != "sweep"]
+                    pools.append((s, ok))
                 else:
                     pools.append((s, [r for r in s["ranked"] if r["cost"] is not None and r["cost"] < s["base_cost"]]))
         except Exception as exc:

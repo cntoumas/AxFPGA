@@ -274,12 +274,12 @@ class PpgDesignTechnique(Technique):
             yield {"k": k}
 
     def single_site_genomes(self, ks_per_site: int = 2) -> List[Dict[str, Any]]:
-        """Every instance at the same whole-diagonal depth (the single-depth points), every other depth."""
+        """Every instance at the same whole-diagonal depth (the single-depth points), every depth."""
         if not self.instances:
             return []
         from axfpga.ppg_instances import diagonal_cells
         out = []
-        for d in range(1, self.k_max + 1, 2):
+        for d in range(1, self.k_max + 1):
             g = {}
             for gene, cells in zip(self.genes, self.instances.values()):
                 k = diagonal_cells(cells, d) if gene["op"] == "cells" else d

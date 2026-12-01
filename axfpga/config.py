@@ -84,6 +84,7 @@ class RunConfig:
     population: int = 40
     islands: int = 1                          # NSGA-II populations searched side by side, exchanging front points
     lut_budget_fe: int = 200                  # evaluations of the LUT refinement, shared by the refined points
+    design_budget_fe: int = 300               # evaluations of each whole-design search (capped by budget_fe)
     lut_points: int = 8                       # front points that are refined
     seed: int = 1
     techniques: Optional[Tuple[str, ...]] = None   # None: every technique
@@ -118,6 +119,7 @@ class RunConfig:
                                 ("seed", "AXFPGA_SEED", int), ("jobs", "AXFPGA_JOBS", int),
                                 ("population", "AXFPGA_POPULATION", int), ("islands", "AXFPGA_ISLANDS", int),
                                 ("lut_budget_fe", "AXFPGA_LUT_BUDGET_FE", int), ("lut_points", "AXFPGA_LUT_POINTS", int),
+                                ("design_budget_fe", "AXFPGA_DESIGN_BUDGET_FE", int),
                                 ("tries", "AXFPGA_TRIES", int), ("front_points", "AXFPGA_FRONT_POINTS", int),
                                 ("depth_slack", "AXFPGA_DEPTH_SLACK", int),
                                 ("ppg_granularity", "AXFPGA_PPG_GRANULARITY", str), ("ppg_comp", "AXFPGA_PPG_COMP", str),

@@ -133,6 +133,7 @@ Environment variables (`axfpga/config.py`); command-line options override them.
 | `AXFPGA_BUDGET_FE`, `AXFPGA_BUDGET_S` | 1000, 1800 | evaluations and seconds of the joint search |
 | `AXFPGA_POPULATION` | 40 | population size |
 | `AXFPGA_LUT_BUDGET_FE` | 200 | evaluations of the LUT refinement |
+| `AXFPGA_DESIGN_BUDGET_FE` | 300 | evaluations of each whole-design search (`ppg_design`, `trunc_reg`), at most `AXFPGA_BUDGET_FE` |
 | `AXFPGA_SEED` | 1 | search seed |
 | `AXFPGA_JOBS` | 1 | parallel evaluations |
 | `AXFPGA_TECHNIQUES` | all generic | comma-separated subset of the techniques; `ppg_design` (AxBench `UB1BPPG_*` cells only) runs only when listed |
