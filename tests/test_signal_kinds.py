@@ -113,3 +113,18 @@ def test_two_relaxed_outputs_share_one_cone(tmp_path):
 def test_single_signal_split_by_a_table_is_one_cone(tmp_path):
     meta = extract(tmp_path, SPLIT)
     assert len(meta["cones"]) == 1 and meta["parts"] == 2
+
+
+REGION_AND_FALLBACK = """module f(input [7:0] a, input [7:0] b, input [7:0] c, input [7:0] d, output [16:0] out);
+  (* axc_relax, axc_bound = 3 *) wire [8:0] w;
+  (* axc_relax *) wire [15:0] r;
+  assign w = a + b;
+  assign r = c * d;
+  assign out = w + r;
+endmodule
+"""
+
+
+def test_fallback_does_not_free_an_unbounded_region(tmp_path):
+    meta = extract(tmp_path, REGION_AND_FALLBACK)
+    assert "$mul" not in meta["cell_types"] and meta["cell_types"].get("$add") == 1

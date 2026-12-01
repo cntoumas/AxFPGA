@@ -113,3 +113,48 @@ def test_heldout_checks_every_signal(tmp_path, monkeypatch):
     h, why = tools.heldout(bad, m.outputs, "hb")
     assert why is None and set(h["signals"]) == {"w", "out"}
     assert any(v.startswith("w: ") for v in h["violations"]) and not h["within_limits"]
+
+
+DONT_CARE = """module f(input [7:0] a, input [7:0] b, input [7:0] c, (* axc_dont_care *) output [9:0] out);
+  (* axc_relax, axc_bound = 3 *) wire [8:0] w;
+  assign w = a + b;
+  assign out = w + c;
+endmodule
+"""
+
+PLUGIN = """
+def metric(stream, vectors, exact, approx, ctx):
+    d = [abs(a[ctx.relax_wire] - e[ctx.relax_wire]) for e, a in zip(exact, approx)]
+    return {"name": "mean", "value": sum(d) / len(d), "unit": ""}
+"""
+
+
+def run_flow(tmp_path, src, monkeypatch):
+    import json
+    from axfpga.flow import AxcFlow
+    monkeypatch.setenv("AXFPGA_NO_CACHE", "1")
+    monkeypatch.setenv("AXFPGA_PROVE", "0")
+    v = tmp_path / "f.v"
+    v.write_text(src)
+    AxcFlow(v, tmp_path / "out", config=RunConfig(goal="lut_wce", prove=False, budget_fe=40)).run()
+    return json.loads((tmp_path / "out" / "result.json").read_text())[0]
+
+
+def test_flow_with_internal_wire_completes(tmp_path, monkeypatch):
+    r = run_flow(tmp_path, INTERNAL, monkeypatch)
+    assert set(r["signals"]) == {"w", "out"} and r["signals"]["w"]["wce"] <= 3
+
+
+def test_single_internal_wire_without_fallback_runs(tmp_path, monkeypatch):
+    r = run_flow(tmp_path, DONT_CARE, monkeypatch)
+    assert set(r["signals"]) == {"w"} and r["signals"]["w"]["wce"] <= 3
+
+
+def test_plugin_on_internal_signal_reads_its_value(tmp_path, monkeypatch):
+    monkeypatch.setenv("AXFPGA_NO_CACHE", "1")
+    (tmp_path / "plug.py").write_text(PLUGIN)
+    src = INTERNAL.replace("(* axc_relax, axc_bound = 3 *)", f'(* axc_relax, axc_bound = 3, axc_plugin = "{tmp_path / "plug.py"}" *)')
+    d, tools = prepared(tmp_path, src)
+    cand = variant(tmp_path, src, "assign w = a + b;", "assign w = (a + b) & 9'h1fe;", "cand.v")
+    m = tools.measure(cand, "p")
+    assert 0 < m.app["value"] <= 1

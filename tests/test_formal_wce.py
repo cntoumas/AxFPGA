@@ -114,3 +114,10 @@ def test_wce_targets_skip_fallback_and_use_internal_cone_ports():
             {"wire": "r", "kind": "region", "internal": True, "bound": None},
             {"wire": "out", "kind": "fallback", "bound": None}]
     assert [(s["wire"], hint) for s, hint in wce_targets(sigs)] == [("y", "y"), ("w", "w")]
+
+
+def test_wce_targets_skip_non_wce_metrics():
+    from axfpga.verifier import wce_targets
+    sigs = [{"wire": "y", "kind": "output", "metric": "WCE", "bound": 4.0, "cone_output": "y"},
+            {"wire": "m", "kind": "output", "metric": "MED", "bound": 8.0, "cone_output": "m"}]
+    assert [s["wire"] for s, _ in wce_targets(sigs)] == ["y"]

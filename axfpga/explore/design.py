@@ -115,7 +115,8 @@ class DesignEvaluator(GoalMixin):
     def _power(self, map_v: Path, map_j: Path, uid: str) -> Optional[float]:
         """Activity power of a mapped design on the report's power vectors; None when the simulation fails."""
         try:
-            ps = run_vector_sim([map_v], vectors=self.power_vectors, vcd=True, tag=f"p{uid}", **self.sim_kw)
+            kw = dict(self.sim_kw, outputs=[o for o in self.sim_kw["outputs"] if not o[0].startswith("axm_")])
+            ps = run_vector_sim([map_v], vectors=self.power_vectors, vcd=True, tag=f"p{uid}", **kw)
             return estimate_dynamic_power(map_j, self.top, ps["vcd"], ps["cycles"])["dynamic_power_mw"]
         except Exception:
             return None

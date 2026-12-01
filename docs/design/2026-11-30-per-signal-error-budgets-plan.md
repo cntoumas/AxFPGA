@@ -15,7 +15,7 @@ kinds, applies fallback reach (b) and always merges Cones.
 
 ## Global constraints
 
-- No mention of Claude, Anthropic or AI tooling in code, comments, docs or commits; no co-author lines.
+- No tool attribution in code, comments, docs or commits; no co-author lines.
 - Code comments: one-line docstrings and short inline comments only.
 - Costed netlists (synthesis, power, depth) never carry exposure ports.
 - Fallback outputs have no bound; explicit `axc_precise` outputs always win.

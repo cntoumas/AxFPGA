@@ -327,7 +327,7 @@ def _formal_checks(exact_top_v: Path, approx_top_v: Path, cone_v: Path, approx_c
     if not check_wce:
         return ctrl, "N/A (metric is not a worst-case bound)"
     meta = json.loads(Path(meta_json).read_text()) if meta_json and Path(meta_json).exists() else {}
-    if any(sig.get("internal") for sig in meta.get("relaxed_signals") or []):
+    if any(sig.get("internal") and sig.get("kind", "region") == "region" for sig in meta.get("relaxed_signals") or []):
         return ctrl, "N/A (internal relaxed wires: errors measured on the application stream)"
     try:
         wce = FormalWceVerifier(exact_cone_vlog=cone_v, approx_cone_vlog=approx_cone_v, meta_json=meta_json,
@@ -532,7 +532,10 @@ def _point_errors(d: "Prepared", exact_rows, rows, stream: str, vectors) -> Tupl
     """Per-point errors, prefixed violations, constraint records and the first signal's application metric."""
     per, fails, recs, app0 = {}, [], [], None
     for x in d.signals:
-        key = port_name(x.name) if x.kind == "internal" else x.name
+        key = x.name
+        if x.kind == "internal":             # the exposed port's values under the signal's own name
+            exact_rows = [dict(r, **{key: r[port_name(key)]}) for r in exact_rows]
+            rows = [dict(r, **{key: r[port_name(key)]}) for r in rows]
         ev = d.evaluators.get(x.name)
         if ev is None:
             fmt = NumberFormat("u").bind(x.width, key)
@@ -574,7 +577,8 @@ def _power_vectors(d: Prepared) -> List[Dict[str, int]]:
 def _power_of(d: Prepared, map_v: Path, map_j: Path, tag: str, work_dir: Path,
               pvecs: Optional[List[Dict[str, int]]] = None) -> Dict[str, Any]:
     """Activity-based dynamic power of a mapped design on the power stimulus."""
-    ps = run_vector_sim([map_v], vectors=pvecs or _power_vectors(d), tag=tag, **dict(d.sim_kw, work_dir=work_dir, vcd=True))
+    kw = dict(d.sim_kw, work_dir=work_dir, vcd=True, outputs=[o for o in d.sim_kw["outputs"] if not o[0].startswith("axm_")])
+    ps = run_vector_sim([map_v], vectors=pvecs or _power_vectors(d), tag=tag, **kw)
     try:
         return estimate_dynamic_power(map_j, d.top, ps["vcd"], ps["cycles"], F_CLK_MHZ)
     finally:
@@ -585,7 +589,8 @@ def _tools(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig) -> Tools:
     """The synthesis, simulation and proof steps of the acceptance gates for one prepared design."""
     wire, ev = d.bench["relax_wire"], d.evaluator
     ho_cache: Dict[str, Any] = {}
-    wce_metric = str(d.bench["metric"]).upper() == "WCE"
+    wce_metric = (any(str(x.metric).upper() == "WCE" for x in bounded(d.signals)) if d.multi
+                  else str(d.bench["metric"]).upper() == "WCE")
 
     def synth(top_v: Path, map_v: Path, map_j: Path) -> Dict[str, Any]:
         # no wider DSP use than the exact design got, so a saving never comes from the DSP setting alone

@@ -49,7 +49,7 @@ def points(signal: RelaxedSignal) -> List[str]:
 
 
 def _single(signals: List[RelaxedSignal]) -> bool:
-    return len(signals) == 1 and len(points(signals[0])) == 1 and signals[0].kind != "fallback"
+    return len(signals) == 1 and len(points(signals[0])) == 1 and signals[0].kind == "output"
 
 
 def flat_errors(per_point: Dict[str, Dict[str, float]], signals: List[RelaxedSignal]) -> Dict[str, float]:

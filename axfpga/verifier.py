@@ -334,6 +334,8 @@ def wce_targets(signals: List[Dict[str, Any]]) -> List[Tuple[Dict[str, Any], Opt
         kind = sig.get("kind") or ("region" if sig.get("internal") else "output")
         if kind in ("fallback", "region") or sig.get("bound") is None and kind == "internal":
             continue
+        if str(sig.get("metric") or "WCE").upper() != "WCE":
+            continue                           # a MED or ER bound is not a worst-case bound
         if kind == "internal":
             if not sig.get("cone_ports"):
                 continue                       # read in the shell, not a Cone port: no combinational proof

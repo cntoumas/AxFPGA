@@ -294,7 +294,8 @@ class ConeExtractor:
                 for i in range(wire.width):
                     precise_seeds.add(dsu.find((wname, i)))
 
-        self._fallback_outputs(top, dsu, cell_inputs, cell_outputs, relaxed_signals_meta, default_precise, precise_seeds)
+        fallback_seeds, fallback_stop = self._fallback_outputs(top, dsu, cell_inputs, cell_outputs, relaxed_signals_meta,
+                                                               default_precise, precise_seeds)
 
         changed = True
         while changed:
@@ -364,13 +365,15 @@ class ConeExtractor:
                 "relaxed_signals": [],
             }
 
-        # 5. Backward BFS for C_precise
+        # 5. Backward BFS for C_precise; from fallback outputs it stops at the bounded internal wires
         c_precise: Set[str] = set()
-        queue = deque(precise_seeds)
-        visited = set(queue)
-        while queue:
-            b = queue.popleft()
-            if b in bit_drivers:
+        for seeds, stop in ((precise_seeds, set()), (fallback_seeds, fallback_stop)):
+            queue = deque(b for b in seeds if b not in stop)
+            visited = set(queue)
+            while queue:
+                b = queue.popleft()
+                if b in stop or b not in bit_drivers:
+                    continue
                 cell_name = bit_drivers[b]
                 if cell_name not in c_precise:
                     c_precise.add(cell_name)
@@ -848,7 +851,10 @@ class ConeExtractor:
 
     @staticmethod
     def _fallback_outputs(top, dsu, cell_inputs, cell_outputs, relaxed_signals_meta, default_precise, precise_seeds) -> None:
-        """Unannotated outputs reached by a bounded internal wire stop being precise; only the wire's fan-in is relaxed."""
+        """Unannotated outputs reached by a bounded internal wire: (their bits, the bounded wires' bits). Their fan-in
+        stays precise except behind those wires, so only the wires' own fan-in is relaxed."""
+        fallback_seeds: Set[Tuple[str, int]] = set()
+        stop: Set[Tuple[str, int]] = set()
         readers: Dict[Tuple[str, int], List[str]] = {}
         for c, ins in cell_inputs.items():
             for b in ins:
@@ -864,11 +870,16 @@ class ConeExtractor:
                 for c in readers.get(b, []):
                     frontier |= cell_outputs[c] - seen
             for out, bits in default_precise.items():
-                if bits & seen and not any(s["wire"] == out.lstrip("\\") for s in relaxed_signals_meta):
+                if not bits & seen:
+                    continue
+                stop |= {dsu.find(("\\" + sig["wire"], i)) for i in range(sig["width"])}
+                if not any(s["wire"] == out.lstrip("\\") for s in relaxed_signals_meta):
                     precise_seeds.difference_update(bits)
+                    fallback_seeds |= bits
                     relaxed_signals_meta.append({"wire": out.lstrip("\\"), "width": len(bits), "metric": "WCE",
                                                  "bound": None, "lsb_width": len(bits), "kind": "fallback",
                                                  "instances": [out.lstrip("\\")]})
+        return fallback_seeds, stop
 
     def _find_connected_components(
         self,
