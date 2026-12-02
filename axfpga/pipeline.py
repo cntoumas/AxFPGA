@@ -1099,7 +1099,7 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
                     uniform = [r for r in ok if r.get("phase") == "sweep"] if s["technique"] == "ppg_design" else []
                     if uniform:
                         # the single-depth points are checked on their own, so a rejected per-instance point never hides them
-                        pools.append((dict(s), uniform))
+                        pools.append((dict(s, pool="uniform"), uniform))
                         ok = [r for r in ok if r.get("phase") != "sweep"]
                     pools.append((s, ok))
                 else:
@@ -1107,11 +1107,12 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
         except Exception as exc:
             logger.warning("design-level exploration unavailable: %s", exc)
     logger.info("[Explore] %d pool(s): %s | algorithm %s | goal %s | limits %s", len(pools),
-                ", ".join(s["technique"] for s, _ in pools), cfg.algorithm, cfg.goal, limits)
+                ", ".join(s["technique"] + (f" ({s['pool']})" if s.get("pool") else "") for s, _ in pools), cfg.algorithm,
+                cfg.goal, limits)
 
     def check(s: Dict[str, Any], row: Dict[str, Any], i: int, relaxed: bool = False) -> Attempt:
         cone_level = s["level"] == "cone"
-        tag = f"{'ob_' if relaxed else ''}{s['technique']}_{i}"
+        tag = f"{'ob_' if relaxed else ''}{s['technique']}{'_' + s['pool'] if s.get('pool') else ''}_{i}"
         label = f"{row.get('technique') or s['technique']}: {row['describe']}"[:160]
         extra = {"technique": row.get("technique") or s["technique"], "search_cost": row["cost"],
                  "search_objectives": row.get("objectives"), "genome": row["genome"]}
