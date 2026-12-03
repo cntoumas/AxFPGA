@@ -12,7 +12,7 @@ from axfpga.config import PARETO_GOALS, goal_cost
 logger = logging.getLogger("axfpga.acceptance")
 
 DSP_LC_WEIGHT = 20
-GATES = ("savings", "control", "quality", "held-out", "proof")
+GATES = ("savings", "control", "quality", "held-out", "netlist", "proof")
 PASSED, ACCEPTED, REJECTED = "passed checks", "accepted", "rejected"
 
 
@@ -94,6 +94,7 @@ class Tools:
     heldout: Optional[Callable[[Path, Any, str], Tuple[Optional[Dict[str, Any]], Optional[str]]]] = None
     prove: Optional[Callable[[Path, Optional[Path]], Tuple[str, str]]] = None  # (top, cone) -> (control, WCE) status
     power: Optional[Callable[[Path, Path, str], Optional[float]]] = None       # (mapped .v, mapped .json, tag) -> mW
+    netcheck: Optional[Callable[[Path], Tuple[Optional[Dict[str, Any]], Optional[str]]]] = None  # mapped .json -> errors
 
 
 @dataclass
@@ -114,6 +115,8 @@ class Attempt:
     measured: Optional[Measurement] = None
     heldout: Optional[Dict[str, Any]] = None
     heldout_reason: Optional[str] = None
+    netcheck: Optional[Dict[str, Any]] = None
+    netcheck_reason: Optional[str] = None
     formal_control: Optional[str] = None
     formal_wce: Optional[str] = None
     info: Dict[str, Any] = field(default_factory=dict)
@@ -141,6 +144,10 @@ class Attempt:
         if self.measured is not None:
             e = self.measured.errs
             rec.update(wce=e["wce"], med=e["med"], mred_pct=e["mred"] * 100.0, app_value=self.measured.app["value"])
+        if self.netcheck is not None:
+            rec["netlist_check"] = {k: self.netcheck[k] for k in ("check", "errors", "violations")}
+        elif self.netcheck_reason:
+            rec["netlist_check"] = self.netcheck_reason
         if self.formal_control is not None:
             rec.update(formal_control=self.formal_control, formal_wce=self.formal_wce)
         rec.update(self.info)
@@ -153,9 +160,18 @@ class Acceptance:
     def __init__(self, exact_res: Dict[str, Any], tools: Tools, goal: str = "area", depth_slack: int = 0):
         self.exact_res, self.tools, self.goal, self.depth_slack = exact_res, tools, goal, depth_slack
 
+    def _netcheck(self, a: Attempt) -> List[str]:
+        if self.tools.netcheck is None:
+            return []
+        a.netcheck, a.netcheck_reason = self.tools.netcheck(a.map_j)
+        if a.netcheck is None:
+            return []
+        a.info["netlist_ratio"] = a.netcheck.get("ratio")
+        return list(a.netcheck["violations"])
+
     def check(self, top_v: Path, label: str, variant: str, work: Path, key: str,
               cone_v: Optional[Path] = None, info: Optional[Dict[str, Any]] = None, relaxed: bool = False) -> Attempt:
-        """Savings, control integrity, quality constraints and the held-out stream, in that order."""
+        """Savings, control integrity, quality constraints, the held-out stream and the netlist check, in that order."""
         a = Attempt(label, variant, Path(top_v), Path(work) / "approx_mapped.v", Path(work) / "approx_mapped.json",
                     cone_v, info=dict(info or {}))
         a.res = self.tools.synth(a.top_v, a.map_v, a.map_j)
@@ -173,6 +189,7 @@ class Acceptance:
             if self.tools.heldout is not None:
                 a.heldout, a.heldout_reason = self.tools.heldout(a.top_v, a.measured.outputs, key)
                 over += ["held-out stream: " + v for v in (a.heldout or {}).get("violations") or []]
+            over += ["netlist check: " + v for v in self._netcheck(a)]
             a.info["over_bound"] = over
             a.outcome = PASSED
             return a
@@ -184,6 +201,9 @@ class Acceptance:
             viol = list((a.heldout or {}).get("violations") or [])
             if viol:
                 return a.reject("held-out", "held-out stream: " + "; ".join(viol))
+        viol = self._netcheck(a)
+        if viol:
+            return a.reject("netlist", f"netlist check ({a.netcheck['check']}): " + "; ".join(viol))
         a.outcome = PASSED
         return a
 

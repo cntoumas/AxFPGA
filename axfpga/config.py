@@ -95,6 +95,8 @@ class RunConfig:
     formal_timeout_s: int = 120
     prove: bool = True                        # formal proofs of accepted designs; off: simulation checks only
     front_points: int = 0                     # Cone front points synthesized in the full design and reported
+    check_bits: int = 24                      # netlist check: every input combination up to this many input bits
+    check_samples: int = 1 << 24              # netlist check: seeded random inputs above check_bits; 0 with check_bits 0: off
     no_exact_fallback: bool = False           # no design within the limits: keep the least-violating one that saves
     depth_slack: int = 0                      # *_wce gates: logic levels allowed above the exact design's
     ppg_granularity: str = "design"           # ppg_design: one depth for every multiplier, or one per "instance"
@@ -122,6 +124,7 @@ class RunConfig:
                                 ("design_budget_fe", "AXFPGA_DESIGN_BUDGET_FE", int),
                                 ("tries", "AXFPGA_TRIES", int), ("front_points", "AXFPGA_FRONT_POINTS", int),
                                 ("depth_slack", "AXFPGA_DEPTH_SLACK", int),
+                                ("check_bits", "AXFPGA_CHECK_BITS", int), ("check_samples", "AXFPGA_CHECK_SAMPLES", int),
                                 ("ppg_granularity", "AXFPGA_PPG_GRANULARITY", str), ("ppg_comp", "AXFPGA_PPG_COMP", str),
                                 ("ppg_shapes", "AXFPGA_PPG_SHAPES", str)):
             if env.get(var, "").strip():

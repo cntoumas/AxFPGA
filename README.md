@@ -23,8 +23,11 @@ Vivado is optional and used only for place-and-route sign-off.
    LUT by LUT, and whole-Cone and whole-design techniques are searched alongside.
 4. **Select and verify.** Points of the front are put back into the full design, in goal order. A point
    is accepted when it passes, in order: resource savings, intact precise outputs, the quality limits on
-   the application stimulus, the same on a held-out stimulus, and SAT proofs (optional). A rejected
-   point moves the selection to the next one; after `tries` rejections the exact design is kept.
+   the application stimulus, the same on a held-out stimulus, the netlist check, and SAT proofs
+   (optional). The netlist check simulates the mapped design bit-parallel against the exact one on every
+   input combination up to `AXFPGA_CHECK_BITS` input bits (seeded random inputs above), for combinational
+   designs whose bounded signals are top outputs; it also gives the reported errors of the front points.
+   A rejected point moves the selection to the next one; after `tries` rejections the exact design is kept.
 5. **Report.** The selected design, the front, utilization (LUT, CARRY4, FF, DSP), an activity-based
    power estimate, every error metric, the application metric, and the accepted netlist.
 
@@ -140,6 +143,8 @@ Environment variables (`axfpga/config.py`); command-line options override them.
 | `AXFPGA_TRIES` | 12 | front points checked in the full design before the exact design is kept |
 | `AXFPGA_PROVE` | 1 | SAT proofs of the accepted design; 0 for simulation checks only |
 | `AXFPGA_FRONT_POINTS` | 0 | front points synthesized in the full design and reported |
+| `AXFPGA_CHECK_BITS` | 24 | netlist check of accepted and front designs: every input combination up to this many input bits |
+| `AXFPGA_CHECK_SAMPLES` | 16777216 | netlist check above `AXFPGA_CHECK_BITS`: seeded random inputs (both 0: no check) |
 | `AXFPGA_THROUGH_REGISTERS` | 0 | also approximate arithmetic behind internal registers |
 | `AXFPGA_DEPTH_SLACK` | 0 | `*_wce` goals: logic levels allowed above the exact design's |
 | `AXFPGA_PPG_GRANULARITY`, `AXFPGA_PPG_PARTIAL`, `AXFPGA_PPG_COMP`, `AXFPGA_PPG_SHAPES` | `design`, 0, `none`, `diag` | `ppg_design` options (`--ppg-granularity`, `--ppg-partial`, `--ppg-comp`, `--ppg-shapes`); design-level searches with more than one gene run NSGA-II (population at most 24) |

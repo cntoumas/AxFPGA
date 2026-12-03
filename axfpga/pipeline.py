@@ -30,6 +30,7 @@ from axfpga.explore.probe import SHELL_FILE, DesignProbe, write_probe_shell
 from axfpga.explore.search import pareto
 from axfpga.explore.stage import GOAL_ORDER, explore, explore_cone, goal_key
 from axfpga.explore.techniques import PpgDesignTechnique, RegTechnique
+from axfpga.netsim import MappedNetlist, OutputSpec, Unsupported, check_errors
 from axfpga.parallel import yosys_serialized
 from axfpga.ppg_pruner import PpgPruner
 from axfpga.ports import resolve_clock_reset
@@ -599,6 +600,79 @@ def _power_of(d: Prepared, map_v: Path, map_j: Path, tag: str, work_dir: Path,
         Path(ps["vcd"]).unlink(missing_ok=True)
 
 
+ERROR_KEYS = ("wce", "med", "mred", "er")
+
+
+def _netcheck(d: Prepared, cfg: RunConfig):
+    """Errors of a mapped design on every input combination (seeded random inputs above cfg.check_bits), checked
+    against each bounded output's constraints; None for designs the netlist simulator does not cover."""
+    if cfg.check_bits <= 0 and cfg.check_samples <= 0:
+        return None
+    lock, state = threading.Lock(), {}
+
+    def setup() -> Tuple[MappedNetlist, List[Tuple[OutputSpec, QualitySpec]]]:
+        if d.ports["clk"]:
+            raise Unsupported("sequential design")
+        outs = dict(d.ports["outputs"])
+        if d.multi:
+            pairs = []
+            for x in bounded(d.signals):
+                if x.kind != "output" or len(x.instances) > 1 or x.name not in outs:
+                    raise Unsupported(f"{x.name} is not a top output")
+                ev = d.evaluators[x.name]
+                pairs.append((x.name, ev))
+        else:
+            wire = d.bench["relax_wire"]
+            if wire not in outs:
+                raise Unsupported(f"{wire} is not a top output")
+            pairs = [(wire, d.evaluator)]
+        specs = [(OutputSpec(n, ev.fmt, bool(getattr(ev, "legacy_modular", False)), bool(getattr(ev, "signed", False))),
+                  ev.quality) for n, ev in pairs]
+        return MappedNetlist(d.exact_map_j, d.top), specs
+
+    def run(map_j: Path) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        with lock:
+            if "exact" not in state:
+                try:
+                    state["exact"] = setup()
+                except (Unsupported, KeyError, AttributeError) as exc:
+                    state["exact"] = None
+                    state["why"] = f"netlist check not run: {exc}"
+                    logger.info("[Check] %s", state["why"])
+        if state["exact"] is None:
+            return None, state["why"]
+        exact, specs = state["exact"]
+        try:
+            errs = check_errors(exact, MappedNetlist(map_j, d.top), [s for s, _ in specs], cfg.check_bits,
+                                cfg.check_samples, cfg.seed)
+        except Unsupported as exc:
+            return None, f"netlist check not run: {exc}"
+        viol, ratio = [], 1.0
+        for s, q in specs:
+            for c in q.ordered():
+                v = errs[s.name].get(c.metric)
+                if c.metric not in ERROR_KEYS or not q.gates(c.metric) or c.holds(v):
+                    continue
+                viol.append((f"{s.name}: " if d.multi else "") + q._message(c, v, None))
+                if c.op == "<=" and v:
+                    ratio = min(ratio, c.threshold / v)
+        check = next(iter(errs.values()))["check"]
+        return {"check": check, "errors": errs, "violations": viol, "ratio": ratio}, None
+    return run
+
+
+def _checked(d: Prepared, m: Measurement, nc: Optional[Dict[str, Any]]) -> Tuple[Dict[str, float], Dict[str, Dict[str, float]]]:
+    """Errors of a measurement with the netlist check folded in: its WCE when larger, its MED/MRED/ER (more inputs)."""
+    def merge(e: Dict[str, float], c: Dict[str, Any]) -> Dict[str, float]:
+        return dict(e, wce=max(float(e["wce"]), float(c["wce"])), med=c["med"], mred=c["mred"], er=c["er"])
+    if not nc:
+        return m.errs, m.per_point
+    if d.multi:
+        per = {k: merge(v, nc["errors"][k]) if k in nc["errors"] else v for k, v in m.per_point.items()}
+        return _multi_errs(d, per), per
+    return merge(m.errs, next(iter(nc["errors"].values()))), m.per_point
+
+
 def _tools(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig) -> Tools:
     """The synthesis, simulation and proof steps of the acceptance gates for one prepared design."""
     wire, ev = d.bench["relax_wire"], d.evaluator
@@ -662,7 +736,7 @@ def _tools(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig) -> Tools:
             return None
 
     return Tools(synth=synth, control_ok=control_ok, measure=measure, heldout=heldout, prove=prove if cfg.prove else None,
-                 power=power)
+                 power=power, netcheck=_netcheck(d, cfg))
 
 
 def run_design(spec: Union[DesignSpec, Dict[str, Any]], estimator: FpgaEstimator, config: Optional[RunConfig] = None, *,
@@ -709,7 +783,10 @@ def _report(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig, accepted: Opt
         src = (accepted.top_v, accepted.map_v, accepted.map_j)
         if accepted.cone_v is not None:
             shutil.copy(accepted.cone_v, work / "champion_approx_cone.v")
-        approx_res, errs, app, q_recs = accepted.res, m.errs, m.app, m.quality
+        approx_res, app, q_recs = accepted.res, m.app, m.quality
+        errs, per = _checked(d, m, accepted.netcheck)
+        if accepted.netcheck:
+            m = dataclasses.replace(m, errs=errs, per_point=per)
         method = accepted.candidate + (f" [{accepted.variant}]" if accepted.variant in cfg.cone_variants else "")
         formal_ctrl, formal_wce = accepted.formal_control, accepted.formal_wce
         heldout, heldout_reason, approx_out = accepted.heldout, accepted.heldout_reason, m.outputs or exact_out
@@ -783,13 +860,17 @@ def _report(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig, accepted: Opt
             "er": round(errs["er"], 4),
             "out_bits": out_bits,
             "wce_pct": round(100.0 * errs["wce"] / ((1 << out_bits) - 1), 6) if out_bits else None,
-            "domain": "application stream, relaxed output in its number format (LSB units)",
+            "domain": "application stream, relaxed output in its number format (LSB units)" + (
+                f"; WCE the larger of that and the netlist check ({accepted.netcheck['check']}), MED, MRED and ER from "
+                "the netlist check" if not fell_back and accepted.netcheck else ""),
         },
+        "netlist_check": (None if fell_back else ({k: accepted.netcheck[k] for k in ("check", "errors", "violations")}
+                                                    if accepted.netcheck else accepted.netcheck_reason)),
         "formal": {"control_equivalence": formal_ctrl, "wce_bound": formal_wce},
         "certification": certification_record(formal_ctrl, formal_wce, exact_design=fell_back,
                                               feedback=bool(d.meta.get("has_sequential_feedback"))),
         "sequential_feedback": d.meta.get("feedback_registers") or [],
-        **({"signals": _signals_record(d, None if fell_back else accepted.measured)} if d.multi else {}),
+        **({"signals": _signals_record(d, None if fell_back else m)} if d.multi else {}),
         "limits": {"wce": bench["bound"], "med": d.quality.med_limit,
                    "mred_pct": None if d.quality.mred_limit is None else d.quality.mred_limit * 100.0, "app": app["threshold"]},
         "quality": q_recs,
@@ -899,6 +980,8 @@ def _walk(rows: List[Dict[str, Any]], check, acc: Acceptance, tries: int, primar
         out["reasons"].append(a.reason or "rejected")
         if a.gate in ("control", "quality", "held-out", "proof"):
             cap = err / 2.0          # the search measures sampled error; a point of the same error would fail again
+        elif a.gate == "netlist":    # scaled by how far the sampled error fell short of the checked one
+            cap = err * float(a.info.get("netlist_ratio") or 0.5)
     return None, out
 
 
@@ -995,6 +1078,15 @@ def _design_front(d: Prepared, fronts: List[Tuple[Dict[str, Any], List[Dict[str,
                        wce=m.errs["wce"], med=m.errs["med"], mred_pct=m.errs["mred"] * 100.0,
                        wce_pct=round(100.0 * m.errs["wce"] / ((1 << out_bits) - 1), 6) if out_bits else None,
                        app_value=m.app["value"], meets_limits=not m.violations, violations=m.violations[:3])
+            nc = acc.tools.netcheck(vdir / "approx_mapped.json")[0] if acc.tools.netcheck else None
+            if nc:
+                errs, per = _checked(d, m, nc)
+                rec.update(wce_sampled=rec["wce"], wce=errs["wce"], med=errs["med"], mred_pct=errs["mred"] * 100.0,
+                           wce_pct=round(100.0 * errs["wce"] / ((1 << out_bits) - 1), 6) if out_bits else None,
+                           error_check=nc["check"], meets_limits=not m.violations and not nc["violations"],
+                           violations=(m.violations + nc["violations"])[:3])
+                if per:
+                    rec["signals"] = {k: {"wce": v["wce"], "med": round(v["med"], 4)} for k, v in per.items()}
             if goal_cost(cfg.goal) == "power_mw":
                 pw = acc.tools.power(vdir / "approx_mapped.v", vdir / "approx_mapped.json", f"front_{i}")
                 rec.update(power_mw=pw, saved_power_pct=None if pw is None else _pct_saved(acc.exact_res["power_mw"], pw))
@@ -1185,7 +1277,8 @@ def _front_with_champion(info: Dict[str, Any], a: Attempt, d: Prepared, e: Dict[
     front = info["design_front"]
     for r in front:
         r.setdefault("accepted", False)
-    res, errs = a.res, a.measured.errs
+    res = a.res
+    errs, per = _checked(d, a.measured, a.netcheck)
     out_bits = dict(d.ports["outputs"]).get(d.bench["relax_wire"])
     rec = {"technique": a.info.get("technique"), "describe": a.candidate[:200], "variant": a.variant, "accepted": True,
            "luts": res["total_luts"], "ffs": res["ffs"], "dsps": res["dsps"], "carry4": res["carry4"],
@@ -1194,10 +1287,12 @@ def _front_with_champion(info: Dict[str, Any], a: Attempt, d: Prepared, e: Dict[
            "wce_pct": round(100.0 * errs["wce"] / ((1 << out_bits) - 1), 6) if out_bits else None,
            "app_value": a.measured.app["value"], "meets_limits": not a.measured.violations,
            "violations": list(a.measured.violations)[:3]}
+    if a.netcheck:
+        rec.update(wce_sampled=a.measured.errs["wce"], error_check=a.netcheck["check"])
     if res.get("power_mw") is not None:
         rec.update(power_mw=res["power_mw"], saved_power_pct=_pct_saved(e["power_mw"], res["power_mw"]))
-    if a.measured.per_point:
-        rec["signals"] = {k: {"wce": v["wce"], "med": round(v["med"], 4)} for k, v in a.measured.per_point.items()}
+    if per:
+        rec["signals"] = {k: {"wce": v["wce"], "med": round(v["med"], 4)} for k, v in per.items()}
     same = [r for r in front if r.get("luts") == rec["luts"] and r.get("wce") == rec["wce"] and r.get("lcs") == rec["lcs"]]
     if same:
         same[0]["accepted"] = True
