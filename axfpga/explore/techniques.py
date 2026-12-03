@@ -123,9 +123,12 @@ class JointTechnique(Technique):
     name = "joint"
     description = ("per site: truncation with correction, lower-part OR adder, carry cut at 4-bit segments "
                    "or partial-product pruning, and its depth")
-    FAMILY = {"trunc": "trunc", "wire": "trunc", "out": "trunc", "loa": "loa", "nibble": "nibble", "ppg": "ppg"}
-    MAX_OF = {"trunc": "max_k", "wire": "max_k", "out": "max_k", "loa": "max_loa", "nibble": "max_nibble", "ppg": "max_ppg"}
+    FAMILY = {"trunc": "trunc", "wire": "trunc", "out": "trunc", "loa": "loa", "nibble": "nibble", "ppg": "ppg",
+              "gppg": "ppg", "gtrunc": "trunc", "gloa": "loa", "gcut": "nibble"}
+    MAX_OF = {"trunc": "max_k", "wire": "max_k", "out": "max_k", "loa": "max_loa", "nibble": "max_nibble", "ppg": "max_ppg",
+              "gppg": "max_gppg", "gtrunc": "max_gtrunc", "gloa": "max_gloa", "gcut": "max_gcut"}
     MAX_DEPTH = 24
+    MAX_PRODUCTS = 1024        # gppg counts partial products, not columns
 
     def __init__(self, sites: Sequence[Dict[str, Any]], cone_v: Path, module: str, out_wire: Optional[str],
                  max_sites: int = 40, only: Optional[Sequence[str]] = None):
@@ -133,7 +136,8 @@ class JointTechnique(Technique):
         self.cone_v, self.module, self.out_wire = Path(cone_v), module, out_wire
         self.sites = []
         for s in sites:
-            ops = [(op, min(int(s.get(self.MAX_OF[op]) or 0), self.MAX_DEPTH)) for op in s.get("ops", [])
+            ops = [(op, min(int(s.get(self.MAX_OF[op]) or 0), self.MAX_PRODUCTS if op == "gppg" else self.MAX_DEPTH))
+                   for op in s.get("ops", [])
                    if op in self.FAMILY and (only is None or self.FAMILY[op] in only)]
             ops = [(op, mk) for op, mk in ops if mk >= 1]
             if not ops:

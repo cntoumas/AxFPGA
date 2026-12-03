@@ -35,7 +35,7 @@ Vivado is optional and used only for place-and-route sign-off.
 
 | Technique | Level | What it does |
 |:--|:--|:--|
-| `joint` | Cone | Per-site genome. Sites: `+`, `-`, `*`, unary `-`, `<`/`<=`/`>`/`>=` and shifts (shift amounts untouched). Operators: `trunc` (zero the low operand bits, optional mid correction), `loa` (lower-part OR adder), `nibble` (carry chain cut at 4-bit boundaries), `ppg` (partial-product pruning), `wire` and `out` (low bits of a wire or of the output tied to a constant) |
+| `joint` | Cone | Per-site genome. Sites: `+`, `-`, `*`, unary `-`, `<`/`<=`/`>`/`>=` and shifts (shift amounts untouched). Operators: `trunc` (zero the low operand bits, optional mid correction), `loa` (lower-part OR adder), `nibble` (carry chain cut at 4-bit boundaries), `ppg` (partial-product pruning), `wire` and `out` (low bits of a wire or of the output tied to a constant). A Cone with no word-level arithmetic (a gate netlist) gets two gate sites from the column weight of each gate (partial product `a[i]&b[j]`: i+j; sum logic keeps its inputs' weight; a carry adds one): `gate@pp` with `gppg` (the k lowest-weight partial products tied to 0) and `gate@col` with `gtrunc` (gates below column k tied to 0), `gloa` (below column k sums become OR, carries 0) and `gcut` (carries into columns 4, 8, ..., 4k tied to 0) |
 | `joint+lut` | Cone | Front points of `joint`, mapped to 4-LUTs; a greedy search rewrites single LUTs from the pyALS catalog (distance 1 or 2, input dropping, constant 0) |
 | `pyals_catalog` | Cone | One pyALS catalog rewrite applied to every LUT of the Cone |
 | `pyals_prune` | Cone | Low-significance LUTs forced to constant 0, one or several |

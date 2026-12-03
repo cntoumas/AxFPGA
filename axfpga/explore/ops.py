@@ -7,9 +7,10 @@ import os
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
+from axfpga.explore import gates
 from axfpga.operators import core
 
-OPS = ("trunc", "wire", "out", "loa", "nibble", "ppg")
+OPS = ("trunc", "wire", "out", "loa", "nibble", "ppg") + gates.GATE_OPS
 COMPS = ("zero", "mid")
 MAX_WIRE_SITES = 16
 
@@ -270,11 +271,46 @@ def _apply_ppg(module, cell, k: int) -> None:
         module.connect(y, p)
 
 
-def apply_genome(module, genome: Dict[str, Dict[str, Any]], out_wire: Optional[str] = None) -> List[str]:
+def gate_sites(cone: str, module: Optional[str], out_wire: Optional[str]) -> List[Dict[str, Any]]:
+    """Sites of a gate-level arithmetic cone (no word-level arithmetic cells): partial products and columns."""
+    d, m = core.load(cone, module)
+    if core._site_cells(m):
+        return []
+    gates.to_gates(d)
+    view = gates.analyze(m)
+    if view is None:
+        return []
+    w = m.wire(_id("\\" + out_wire.lstrip("\\"))) if out_wire else None
+    width = w.width if w is not None else max((x.width for _, x in m.wires_.items() if x.port_output), default=1)
+    return gates.sites(view, width)
+
+
+def _apply_gates(design, module, genome: Dict[str, Dict[str, Any]]) -> List[str]:
+    """Gate genes, on the cone mapped to one-bit gates: partial products first, then the columns."""
+    todo = {sid: g for sid, g in genome.items() if sid.startswith("gate@") and int(g.get("k", 0)) > 0}
+    if not todo:
+        return []
+    if design is None:
+        raise ValueError("gate operators need the design")
+    gates.to_gates(design)
+    view = gates.analyze(module)
+    if view is None:
+        raise ValueError("the cone is not a gate-level arithmetic netlist")
+    for sid in sorted(todo, key=lambda s: s != "gate@pp"):
+        g = todo[sid]
+        if g.get("op") not in gates.GATE_OPS:
+            raise ValueError(f"unknown operator {g.get('op')!r} for site {sid}")
+        gates.apply(module, view, g["op"], int(g["k"]))
+    return sorted(todo)
+
+
+def apply_genome(module, genome: Dict[str, Dict[str, Any]], out_wire: Optional[str] = None, design=None) -> List[str]:
     """Apply a genome in place (genes with k = 0 are skipped); returns the applied site ids."""
+    done = _apply_gates(design, module, genome)
     cells = {sid: (cell, kind) for sid, cell, kind in core._site_cells(module)}
-    done = []
     for sid in sorted(genome):
+        if sid.startswith("gate@"):
+            continue
         gene = genome[sid]
         op, k, comp = gene.get("op", "trunc"), int(gene.get("k", 0)), gene.get("comp", "zero")
         if k <= 0:
@@ -309,10 +345,11 @@ def run_batch(spec: Dict[str, Any]) -> Dict[str, Any]:
     if spec.get("list_sites"):
         _, m = core.load(spec["cone"], spec.get("module"))
         result["sites"] = list_sites(m, spec.get("out_wire"), int(spec.get("max_wire_sites", MAX_WIRE_SITES)))
+        result["sites"] += gate_sites(spec["cone"], spec.get("module"), spec.get("out_wire"))
     for name, genome in spec.get("genomes", {}).items():
         try:
             d, m = core.load(spec["cone"], spec.get("module"))
-            apply_genome(m, genome, spec.get("out_wire"))
+            apply_genome(m, genome, spec.get("out_wire"), d)
             path = os.path.join(spec["out_dir"], f"{name}.v")
             core.write(d, path)
             result["written"][name] = path
