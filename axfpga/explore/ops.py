@@ -271,18 +271,19 @@ def _apply_ppg(module, cell, k: int) -> None:
         module.connect(y, p)
 
 
-def gate_sites(cone: str, module: Optional[str], out_wire: Optional[str]) -> List[Dict[str, Any]]:
-    """Sites of a gate-level arithmetic cone (no word-level arithmetic cells): partial products and columns."""
+def gate_sites(cone: str, module: Optional[str], out_wire: Optional[str], when: str = "auto") -> List[Dict[str, Any]]:
+    """Sites of a gate-level arithmetic cone: partial products and columns. when: "auto" only for a cone without
+    word-level arithmetic cells, "on" also beside them, "off" never."""
+    if when == "off":
+        return []
     d, m = core.load(cone, module)
-    if core._site_cells(m):
+    if when == "auto" and core._site_cells(m):
         return []
     gates.to_gates(d)
     view = gates.analyze(m)
     if view is None:
         return []
-    w = m.wire(_id("\\" + out_wire.lstrip("\\"))) if out_wire else None
-    width = w.width if w is not None else max((x.width for _, x in m.wires_.items() if x.port_output), default=1)
-    return gates.sites(view, width)
+    return gates.sites(view)
 
 
 def _apply_gates(design, module, genome: Dict[str, Dict[str, Any]]) -> List[str]:
@@ -345,7 +346,7 @@ def run_batch(spec: Dict[str, Any]) -> Dict[str, Any]:
     if spec.get("list_sites"):
         _, m = core.load(spec["cone"], spec.get("module"))
         result["sites"] = list_sites(m, spec.get("out_wire"), int(spec.get("max_wire_sites", MAX_WIRE_SITES)))
-        result["sites"] += gate_sites(spec["cone"], spec.get("module"), spec.get("out_wire"))
+        result["sites"] += gate_sites(spec["cone"], spec.get("module"), spec.get("out_wire"), spec.get("gate_sites", "auto"))
     for name, genome in spec.get("genomes", {}).items():
         try:
             d, m = core.load(spec["cone"], spec.get("module"))

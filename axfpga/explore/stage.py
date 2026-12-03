@@ -46,11 +46,13 @@ def goal_key(row: Dict[str, Any], goal: str, primary: str = "wce") -> Tuple[Any,
     return tuple(o[i] for i in {**GOAL_ORDER, **WCE_ORDER}[goal]) + ((row.get("errors") or {}).get(primary, 0.0), str(row.get("id", "")))
 
 
-def list_cone_sites(cone_v: Path, module: str, out_wire: Optional[str], work: Path, parts: int = 1) -> List[Dict[str, Any]]:
+def list_cone_sites(cone_v: Path, module: str, out_wire: Optional[str], work: Path, parts: int = 1,
+                    gate_sites: str = "auto") -> List[Dict[str, Any]]:
     work.mkdir(parents=True, exist_ok=True)
     sp, rp = work / "sites_spec.json", work / "sites.json"
     sp.write_text(json.dumps({"cone": str(cone_v), "module": module, "out_wire": out_wire, "list_sites": True,
-                              "max_wire_sites": MAX_WIRE_SITES * parts, "genomes": {}, "out_dir": str(work)}))
+                              "max_wire_sites": MAX_WIRE_SITES * parts, "gate_sites": gate_sites, "genomes": {},
+                              "out_dir": str(work)}))
     proc = subprocess.run([sys.executable, "-m", "axfpga.explore.ops", str(sp), str(rp)], capture_output=True, text=True,
                           timeout=900)
     if proc.returncode != 0 or not rp.exists():
@@ -58,10 +60,12 @@ def list_cone_sites(cone_v: Path, module: str, out_wire: Optional[str], work: Pa
     return json.loads(rp.read_text())["sites"]
 
 
-def joint_technique(ev: Any, work: Path, only: Optional[Sequence[str]] = None) -> Optional[JointTechnique]:
+def joint_technique(ev: Any, work: Path, only: Optional[Sequence[str]] = None,
+                    gate_sites: str = "auto") -> Optional[JointTechnique]:
     """The joint per-site genome of the Cone; None when it has no Site."""
     try:
-        sites = list_cone_sites(ev.exact_v, ev.top, ev.rel, work / "sites", parts=getattr(ev, "parts", 1))
+        sites = list_cone_sites(ev.exact_v, ev.top, ev.rel, work / "sites", parts=getattr(ev, "parts", 1),
+                                gate_sites=gate_sites)
     except Exception as exc:
         logger.warning("site listing failed: %s", exc)
         return None
@@ -160,7 +164,7 @@ def explore_cone(ev: Any, cone_v: Path, meta_json: Optional[Path], work: Path, c
             r["id"] = f"{tag}:{r['n']}"
             rows.append(r)
 
-    joint = joint_technique(ev, work, only)
+    joint = joint_technique(ev, work, only, cfg.gate_sites)
     if joint is not None:
         res = _search(joint, ev, work, cfg, primary)
         if res is not None:

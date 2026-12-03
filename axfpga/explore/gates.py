@@ -128,7 +128,7 @@ def analyze(module) -> Optional[GateView]:
                 if b.wire is not None:
                     weight[_key(b)] = w
     for name, w in module.wires_.items():        # output bit i weighs i: anchors for the gates the rules leave open
-        if w.port_output:
+        if w.port_output and w.width > 1:
             for i in range(w.width):
                 b = canon(ys.SigBit(w, i))
                 if b.wire is not None and _key(b) not in weight:
@@ -185,15 +185,15 @@ def _fill(order, weight: Dict[Key, int], view: GateView, rounds: int = 8) -> Non
             return
 
 
-def sites(view: GateView, out_width: int) -> List[Dict[str, Any]]:
-    """Gate sites: the partial products in weight order, and the columns."""
+def sites(view: GateView) -> List[Dict[str, Any]]:
+    """Gate sites: the partial products in weight order, and the columns 1 .. the largest weight."""
     out = []
+    top = max(1, view.top)
     if view.pps:
         out.append({"id": "gate@pp", "kind": "gate", "ops": ["gppg"], "max_gppg": len(view.pps), "max_k": len(view.pps),
-                    "y_width": out_width, "a": None, "b": None, "weight": len(view.pps) * 4, "gates": view.record()})
-    top = max(1, min(view.top, out_width - 1))
+                    "y_width": top + 1, "a": None, "b": None, "weight": len(view.pps) * 4, "gates": view.record()})
     out.append({"id": "gate@col", "kind": "gate", "ops": ["gtrunc", "gloa", "gcut"], "max_gtrunc": top,
-                "max_gloa": top, "max_gcut": max(0, top // CUT), "max_k": top, "y_width": out_width, "a": None,
+                "max_gloa": top, "max_gcut": max(0, top // CUT), "max_k": top, "y_width": top + 1, "a": None,
                 "b": None, "weight": top * 8, "gates": view.record()})
     return out
 

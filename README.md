@@ -145,6 +145,7 @@ Environment variables (`axfpga/config.py`); command-line options override them.
 | `AXFPGA_FRONT_POINTS` | 0 | front points synthesized in the full design and reported |
 | `AXFPGA_CHECK_BITS` | 24 | netlist check of accepted and front designs: every input combination up to this many input bits |
 | `AXFPGA_CHECK_SAMPLES` | 16777216 | netlist check above `AXFPGA_CHECK_BITS`: seeded random inputs (both 0: no check) |
+| `AXFPGA_GATE_SITES` | auto | gate sites of gate-level arithmetic: `auto` only in a Cone without word-level arithmetic, `on` also beside it, `off` never |
 | `AXFPGA_THROUGH_REGISTERS` | 0 | also approximate arithmetic behind internal registers |
 | `AXFPGA_DEPTH_SLACK` | 0 | `*_wce` goals: logic levels allowed above the exact design's |
 | `AXFPGA_PPG_GRANULARITY`, `AXFPGA_PPG_PARTIAL`, `AXFPGA_PPG_COMP`, `AXFPGA_PPG_SHAPES` | `design`, 0, `none`, `diag` | `ppg_design` options (`--ppg-granularity`, `--ppg-partial`, `--ppg-comp`, `--ppg-shapes`); design-level searches with more than one gene run NSGA-II (population at most 24) |

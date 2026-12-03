@@ -62,6 +62,7 @@ GOALS = ("area", "power", "timing") + tuple(PARETO_GOALS)
 PPG_GRANULARITY = ("design", "instance")
 PPG_COMP = ("none", "quarter")
 PPG_SHAPES = ("diag", "diag+rows")   # Pareto goals: (cost metric, the error metric that gates)
+GATE_SITES = ("auto", "on", "off")
 
 
 def goal_cost(goal: str) -> Optional[str]:
@@ -97,6 +98,7 @@ class RunConfig:
     front_points: int = 0                     # Cone front points synthesized in the full design and reported
     check_bits: int = 24                      # netlist check: every input combination up to this many input bits
     check_samples: int = 1 << 24              # netlist check: seeded random inputs above check_bits; 0 with check_bits 0: off
+    gate_sites: str = "auto"                  # gate sites of gate-level arithmetic: "auto" (no word-level cells), "on", "off"
     no_exact_fallback: bool = False           # no design within the limits: keep the least-violating one that saves
     depth_slack: int = 0                      # *_wce gates: logic levels allowed above the exact design's
     ppg_granularity: str = "design"           # ppg_design: one depth for every multiplier, or one per "instance"
@@ -107,7 +109,8 @@ class RunConfig:
     def __post_init__(self) -> None:
         if self.goal not in GOALS:
             raise ValueError(f"goal {self.goal!r}: expected one of {', '.join(GOALS)}")
-        for name, ok in (("ppg_granularity", PPG_GRANULARITY), ("ppg_comp", PPG_COMP), ("ppg_shapes", PPG_SHAPES)):
+        for name, ok in (("ppg_granularity", PPG_GRANULARITY), ("ppg_comp", PPG_COMP), ("ppg_shapes", PPG_SHAPES),
+                         ("gate_sites", GATE_SITES)):
             if getattr(self, name) not in ok:
                 raise ValueError(f"{name} {getattr(self, name)!r}: expected one of {', '.join(ok)}")
 
@@ -125,6 +128,7 @@ class RunConfig:
                                 ("tries", "AXFPGA_TRIES", int), ("front_points", "AXFPGA_FRONT_POINTS", int),
                                 ("depth_slack", "AXFPGA_DEPTH_SLACK", int),
                                 ("check_bits", "AXFPGA_CHECK_BITS", int), ("check_samples", "AXFPGA_CHECK_SAMPLES", int),
+                                ("gate_sites", "AXFPGA_GATE_SITES", str),
                                 ("ppg_granularity", "AXFPGA_PPG_GRANULARITY", str), ("ppg_comp", "AXFPGA_PPG_COMP", str),
                                 ("ppg_shapes", "AXFPGA_PPG_SHAPES", str)):
             if env.get(var, "").strip():

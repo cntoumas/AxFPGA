@@ -94,3 +94,15 @@ def test_no_gate_sites_on_word_level_cones(tmp_path):
     v = tmp_path / "w.v"
     v.write_text("module w (input [3:0] a, input [3:0] b, output [7:0] y);\n  assign y = a * b;\nendmodule\n")
     assert ops.gate_sites(str(v), "w", "y") == []
+    assert ops.gate_sites(str(v), "w", "y", "on") == []
+
+
+def test_gate_sites_beside_word_level_arithmetic_only_when_on(cone, tmp_path):
+    _, gv = cone
+    v = tmp_path / "mix.v"
+    v.write_text(gv.read_text().replace("module gm (input [3:0] a, input [3:0] b, output [7:0] y);",
+                                        "module gm (input [3:0] a, input [3:0] b, input [7:0] c, output [7:0] y, output [7:0] z);\n"
+                                        "  assign z = y + c;"))
+    assert ops.gate_sites(str(v), "gm", "y") == []
+    assert {s["id"] for s in ops.gate_sites(str(v), "gm", "y", "on")} == {"gate@pp", "gate@col"}
+    assert ops.gate_sites(str(v), "gm", "y", "off") == []
