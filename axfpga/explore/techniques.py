@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from axfpga.explore import lutnet
+from axfpga.explore.gates import CUT
 
 COMP_SET = ("zero", "mid")
 
@@ -26,6 +27,7 @@ def _short(key: str) -> str:
 
 
 COMP_OPS = ("trunc", "wire", "out", "depth", "cells", "rows")      # operators that take a correction constant
+STACK = "|"                # stacked gene: "<site>|<operator>"
 
 
 class Technique:
@@ -107,6 +109,10 @@ class Technique:
                         out.append({g["site"]: {"op": op, "k": k, "comp": "zero"}})
         return out
 
+    def canonical(self, genome: Dict[str, Any]) -> Dict[str, Any]:
+        """The genome with settings that change nothing removed (one netlist, one genome)."""
+        return genome
+
     # candidates -----------------------------------------------------------
     def materialize(self, genomes: Dict[str, Dict[str, Any]], out_dir: Path) -> Dict[str, Path]:
         raise NotImplementedError
@@ -131,8 +137,9 @@ class JointTechnique(Technique):
     MAX_PRODUCTS = 1024        # gppg counts partial products, not columns
 
     def __init__(self, sites: Sequence[Dict[str, Any]], cone_v: Path, module: str, out_wire: Optional[str],
-                 max_sites: int = 40, only: Optional[Sequence[str]] = None):
+                 max_sites: int = 40, only: Optional[Sequence[str]] = None, stack: bool = False):
         super().__init__()
+        self.stack = stack
         self.cone_v, self.module, self.out_wire = Path(cone_v), module, out_wire
         self.sites = []
         for s in sites:
@@ -152,6 +159,45 @@ class JointTechnique(Technique):
             keep = sorted(ranked[:max_sites])
             self.genes = [self.genes[i] for i in keep]
             self.sites = [self.sites[i] for i in keep]
+        if stack:
+            # one gene per operator of a site: depth 0 leaves the operator out, so the search picks any combination
+            self.genes = [{"site": f"{g['site']}{STACK}{op}", "base": g["site"], "op": op, "max_k": mk,
+                           "comp": op in COMP_OPS, "kind": g["kind"], "width": g["width"]}
+                          for g in self.genes for op, mk in g["ops"]]
+        self._by_id = {s["id"]: s for s in self.sites}
+
+    def canonical(self, genome: Dict[str, Any]) -> Dict[str, Any]:
+        """Stacked settings already covered by another operator are dropped: a lower-part OR or a partial-product
+        pruning no deeper than the operand truncation, and below the truncated gate columns a lower-part OR, carry cuts
+        or pruned partial products."""
+        if not self.stack:
+            return genome
+        per: Dict[str, Dict[str, int]] = {}
+        for key, v in genome.items():
+            if STACK in key and isinstance(v, dict):
+                sid, op = key.split(STACK, 1)
+                per.setdefault(sid, {})[op] = int(v.get("k", 0))
+        for sid, ks in per.items():
+            s, drop = self._by_id.get(sid, {}), set()
+            tr = ks.get("trunc", 0)
+            if tr and s.get("a") and s.get("b") and not (s["a"]["const"] or s["b"]["const"]):
+                cover = min(tr, s["a"]["eff_width"] - 1, s["b"]["eff_width"] - 1)
+                drop |= {op for op in ("loa", "ppg") if 0 < ks.get(op, 0) <= cover}
+                if ks.get("nibble", 0) and (not ks.get("loa", 0) or "loa" in drop) and CUT * ks["nibble"] <= cover:
+                    drop.add("nibble")
+            gt = ks.get("gtrunc", 0)
+            if gt:
+                if 0 < ks.get("gloa", 0) <= gt:
+                    drop.add("gloa")
+                if ks.get("gcut", 0) and CUT * ks["gcut"] < gt:
+                    drop.add("gcut")
+            for op in drop & set(ks):
+                genome = {k: v for k, v in genome.items() if k != f"{sid}{STACK}{op}"}
+        pp, gt = per.get("gate@pp", {}).get("gppg", 0), per.get("gate@col", {}).get("gtrunc", 0)
+        weights = self._by_id.get("gate@pp", {}).get("pp_weights") or []
+        if pp and gt and len(weights) >= pp and weights[pp - 1] < gt:
+            genome = {k: v for k, v in genome.items() if k != f"gate@pp{STACK}gppg"}     # products in truncated columns
+        return genome
 
     def materialize(self, genomes: Dict[str, Dict[str, Any]], out_dir: Path) -> Dict[str, Path]:
         out_dir.mkdir(parents=True, exist_ok=True)

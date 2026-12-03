@@ -160,6 +160,7 @@ class Exploration:
 
     # -------------------------------------------------------------- evaluation of one genome
     def evaluate(self, genome: Dict[str, Any], phase: str = "search") -> Dict[str, Any]:
+        genome = self.tech.canonical(genome)
         key = genome_key(genome)
         with self._lock:
             self.calls += 1
@@ -243,6 +244,7 @@ class Exploration:
         return self.calls >= self.budget_fe or (time.time() - self.t0) > self.budget_s
 
     def _parallel(self, genomes: List[Dict[str, Any]], phase: str) -> List[Dict[str, Any]]:
+        genomes = [self.tech.canonical(g) for g in genomes]
         if self.jobs > 1 and len(genomes) > 1:
             first: Dict[str, Dict[str, Any]] = {}          # a genome twice in one batch is evaluated once
             for g in genomes:

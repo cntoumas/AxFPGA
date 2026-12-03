@@ -194,6 +194,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     parser.add_argument("-j", "--jobs", type=int, default=None, help="Parallel evaluations (default: up to 8)")
     parser.add_argument("--through-registers", action="store_true", default=None,
                         help="Also approximate arithmetic behind internal registers (bounded verification)")
+    parser.add_argument("--stack", choices=("off", "on"), default=None,
+                        help="Joint search: one depth per operator of a site, so a site's operators combine")
     parser.add_argument("--ppg-granularity", choices=PPG_GRANULARITY, default=None,
                         help="ppg_design: one depth for every multiplier, or one per multiplier instance")
     parser.add_argument("--ppg-partial", choices=("off", "on"), default=None,
@@ -229,7 +231,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                                   jobs=args.jobs or default_jobs(),
                                   through_registers=args.through_registers, ppg_granularity=args.ppg_granularity,
                                   ppg_partial=None if args.ppg_partial is None else args.ppg_partial == "on",
-                                  ppg_comp=args.ppg_comp, ppg_shapes=args.ppg_shapes),
+                                  ppg_comp=args.ppg_comp, ppg_shapes=args.ppg_shapes,
+                                  stack=None if args.stack is None else args.stack == "on"),
     )
     sys.stdout.flush()
     saved = os.dup(1)

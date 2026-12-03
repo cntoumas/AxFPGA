@@ -99,6 +99,7 @@ class RunConfig:
     check_bits: int = 24                      # netlist check: every input combination up to this many input bits
     check_samples: int = 1 << 24              # netlist check: seeded random inputs above check_bits; 0 with check_bits 0: off
     gate_sites: str = "auto"                  # gate sites of gate-level arithmetic: "auto" (no word-level cells), "on", "off"
+    stack: bool = False                       # joint search: every operator of a site gets its own depth, so they combine
     no_exact_fallback: bool = False           # no design within the limits: keep the least-violating one that saves
     depth_slack: int = 0                      # *_wce gates: logic levels allowed above the exact design's
     ppg_granularity: str = "design"           # ppg_design: one depth for every multiplier, or one per "instance"
@@ -140,6 +141,8 @@ class RunConfig:
             kw["prove"] = env["AXFPGA_PROVE"].strip() not in ("0", "false", "no", "off")
         if env.get("AXFPGA_NO_EXACT_FALLBACK", "").strip():
             kw["no_exact_fallback"] = env["AXFPGA_NO_EXACT_FALLBACK"].strip() not in ("0", "false", "no", "off")
+        if env.get("AXFPGA_STACK", "").strip():
+            kw["stack"] = env["AXFPGA_STACK"].strip() not in ("0", "false", "no", "off")
         if env.get("AXFPGA_PPG_PARTIAL", "").strip():
             kw["ppg_partial"] = env["AXFPGA_PPG_PARTIAL"].strip() not in ("0", "false", "no", "off")
         if env.get("AXFPGA_THROUGH_REGISTERS", "").strip():

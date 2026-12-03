@@ -191,7 +191,8 @@ def sites(view: GateView) -> List[Dict[str, Any]]:
     top = max(1, view.top)
     if view.pps:
         out.append({"id": "gate@pp", "kind": "gate", "ops": ["gppg"], "max_gppg": len(view.pps), "max_k": len(view.pps),
-                    "y_width": top + 1, "a": None, "b": None, "weight": len(view.pps) * 4, "gates": view.record()})
+                    "y_width": top + 1, "a": None, "b": None, "weight": len(view.pps) * 4, "gates": view.record(),
+                    "pp_weights": [p[1] for p in view.pps]})
     out.append({"id": "gate@col", "kind": "gate", "ops": ["gtrunc", "gloa", "gcut"], "max_gtrunc": top,
                 "max_gloa": top, "max_gcut": max(0, top // CUT), "max_k": top, "y_width": top + 1, "a": None,
                 "b": None, "weight": top * 8, "gates": view.record()})
@@ -249,8 +250,10 @@ def apply(module, view: GateView, op: str, k: int) -> None:
         _tie(module, cells, names)
     elif op == "gloa":
         _tie(module, cells, [n for n, w in view.carries if w < k])
-        _retype(module, cells, [n for n, w in view.sums if w < k and cells[n].type.str() == "$_XOR_"], "$_OR_")
-        _retype(module, cells, [n for n, w in view.sums if w < k and cells[n].type.str() == "$_XNOR_"], "$_NOR_")
+        _retype(module, cells, [n for n, w in view.sums if w < k and n in cells and cells[n].type.str() == "$_XOR_"],
+                "$_OR_")
+        _retype(module, cells, [n for n, w in view.sums if w < k and n in cells and cells[n].type.str() == "$_XNOR_"],
+                "$_NOR_")
     elif op == "gcut":
         cols = {CUT * s for s in range(1, k + 1)}
         _tie(module, cells, [n for n, w in view.carries if w in cols])

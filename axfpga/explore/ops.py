@@ -8,6 +8,7 @@ import sys
 from typing import Any, Dict, List, Optional, Tuple
 
 from axfpga.explore import gates
+from axfpga.explore.techniques import STACK
 from axfpga.operators import core
 
 OPS = ("trunc", "wire", "out", "loa", "nibble", "ppg") + gates.GATE_OPS
@@ -145,13 +146,14 @@ def _uniq(module, base: str):
     return module.uniquify(_id("\\" + base))
 
 
-def _apply_loa(module, cell, k: int) -> None:
+def _apply_loa(module, cell, k: int):
+    """Lower k bits ORed, the upper adder (returned) fed the AND of bit k-1 as carry."""
     ys = _ys()
     y = cell.getPort(_id("\\Y"))
     yw = y.size()
     k = min(k, yw - 1)
     if k <= 0:
-        return
+        return cell
     a, b = _extended(cell, "A", yw), _extended(cell, "B", yw)
     lo = module.addWire(_uniq(module, "axc_loa_lo"), k)
     module.addOr(_uniq(module, "axc_loa_or"), a.extract(0, k), b.extract(0, k), ys.SigSpec(lo))
@@ -159,7 +161,7 @@ def _apply_loa(module, cell, k: int) -> None:
     cin = module.addWire(_uniq(module, "axc_loa_c"), 1)
     module.addAnd(_uniq(module, "axc_loa_and"), a.extract(k - 1, 1), b.extract(k - 1, 1), ys.SigSpec(cin))
     s1 = module.addWire(_uniq(module, "axc_loa_s1"), hi_w)
-    module.addAdd(_uniq(module, "axc_loa_add"), a.extract(k, hi_w), b.extract(k, hi_w), ys.SigSpec(s1))
+    upper = module.addAdd(_uniq(module, "axc_loa_add"), a.extract(k, hi_w), b.extract(k, hi_w), ys.SigSpec(s1))
     cin_ext = ys.SigSpec(cin)
     cin_ext.extend_u0(hi_w, False)
     hi = module.addWire(_uniq(module, "axc_loa_hi"), hi_w)
@@ -168,15 +170,17 @@ def _apply_loa(module, cell, k: int) -> None:
     new_y.append(ys.SigSpec(hi))
     module.remove(cell)
     module.connect(y, new_y)
+    return upper
 
 
-def _apply_nibble(module, cell, k: int) -> None:
+def _apply_nibble(module, cell, k: int):
+    """Carries into bits 4, 8, .., 4k cut; the cell when nothing is cut, else None."""
     ys = _ys()
     y = cell.getPort(_id("\\Y"))
     yw = y.size()
     k = min(k, (yw - 1) // 4)
     if k <= 0:
-        return
+        return cell
     a, b = _extended(cell, "A", yw), _extended(cell, "B", yw)
     parts = []
     for s in range(k):
@@ -286,9 +290,28 @@ def gate_sites(cone: str, module: Optional[str], out_wire: Optional[str], when: 
     return gates.sites(view)
 
 
-def _apply_gates(design, module, genome: Dict[str, Dict[str, Any]]) -> List[str]:
+ORDER = ("out", "wire", "trunc", "ppg", "loa", "nibble", "gppg", "gcut", "gloa", "gtrunc")
+
+
+def _per_site(genome: Dict[str, Dict[str, Any]]) -> Dict[str, List[Tuple[str, Dict[str, Any]]]]:
+    """Genes by site, in operator order (a stacked gene "<site>|<operator>" joins its site), depth 0 left out."""
+    per: Dict[str, List[Tuple[str, Dict[str, Any]]]] = {}
+    for key, g in genome.items():
+        if int(g.get("k", 0)) <= 0:
+            continue
+        sid, _, op = key.partition(STACK)
+        op = op or g.get("op", "trunc")
+        if op not in OPS:
+            raise ValueError(f"unknown operator {op!r} for site {sid}")
+        per.setdefault(sid, []).append((key, dict(g, op=op)))
+    for v in per.values():
+        v.sort(key=lambda e: ORDER.index(e[1]["op"]))
+    return per
+
+
+def _apply_gates(design, module, per: Dict[str, List[Tuple[str, Dict[str, Any]]]]) -> List[str]:
     """Gate genes, on the cone mapped to one-bit gates: partial products first, then the columns."""
-    todo = {sid: g for sid, g in genome.items() if sid.startswith("gate@") and int(g.get("k", 0)) > 0}
+    todo = [e for sid in sorted(per, key=lambda s: s != "gate@pp") if sid.startswith("gate@") for e in per[sid]]
     if not todo:
         return []
     if design is None:
@@ -297,46 +320,48 @@ def _apply_gates(design, module, genome: Dict[str, Dict[str, Any]]) -> List[str]
     view = gates.analyze(module)
     if view is None:
         raise ValueError("the cone is not a gate-level arithmetic netlist")
-    for sid in sorted(todo, key=lambda s: s != "gate@pp"):
-        g = todo[sid]
-        if g.get("op") not in gates.GATE_OPS:
-            raise ValueError(f"unknown operator {g.get('op')!r} for site {sid}")
+    for key, g in todo:
+        if g["op"] not in gates.GATE_OPS:
+            raise ValueError(f"operator {g['op']!r} on a gate site")
         gates.apply(module, view, g["op"], int(g["k"]))
-    return sorted(todo)
+    return [key for key, _ in todo]
 
 
 def apply_genome(module, genome: Dict[str, Dict[str, Any]], out_wire: Optional[str] = None, design=None) -> List[str]:
-    """Apply a genome in place (genes with k = 0 are skipped); returns the applied site ids."""
-    done = _apply_gates(design, module, genome)
+    """Apply a genome in place (genes with k = 0 are skipped); returns the applied genes. The operators of one site
+    apply in ORDER, each to what the one before left: truncation keeps the cell, a lower-part OR hands its upper
+    adder to the carry cut."""
+    per = _per_site(genome)
+    done = _apply_gates(design, module, per)
     cells = {sid: (cell, kind) for sid, cell, kind in core._site_cells(module)}
-    for sid in sorted(genome):
+    for sid in sorted(per):
         if sid.startswith("gate@"):
             continue
-        gene = genome[sid]
-        op, k, comp = gene.get("op", "trunc"), int(gene.get("k", 0)), gene.get("comp", "zero")
-        if k <= 0:
-            continue
-        if op not in OPS:
-            raise ValueError(f"unknown operator {op!r} for site {sid}")
-        if op == "out":
-            if out_wire is None:
-                raise ValueError("output site without an output wire")
-            core._apply_out(module, out_wire, k, comp)
-        elif op == "wire":
-            _apply_wire(module, sid.split("@", 1)[1], k, comp)
-        else:
-            if sid not in cells:
-                raise KeyError(f"site {sid} not found in the cone")
-            cell, kind = cells[sid]
-            if op == "trunc":
+        cell, kind = cells.get(sid, (None, None))
+        for key, g in per[sid]:
+            op, k, comp = g["op"], int(g["k"]), g.get("comp", "zero")
+            if op == "out":
+                if out_wire is None:
+                    raise ValueError("output site without an output wire")
+                core._apply_out(module, out_wire, k, comp)
+            elif op == "wire":
+                _apply_wire(module, sid.split("@", 1)[1], k, comp)
+            elif cell is None:
+                if sid not in cells:
+                    raise KeyError(f"site {sid} not found in the cone")
+                continue                       # an earlier operator replaced the cell by logic this one cannot take
+            elif op == "trunc":
                 core._apply_trunc(module, cell, kind, k, comp)
             elif op == "loa":
-                _apply_loa(module, cell, k)
+                cell = _apply_loa(module, cell, k)
             elif op == "nibble":
-                _apply_nibble(module, cell, k)
+                cell = _apply_nibble(module, cell, k)
             elif op == "ppg":
                 _apply_ppg(module, cell, k)
-        done.append(sid)
+                cell = None
+            else:
+                raise ValueError(f"operator {op!r} on a word-level site")
+            done.append(key)
     return done
 
 

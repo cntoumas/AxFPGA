@@ -61,7 +61,7 @@ def list_cone_sites(cone_v: Path, module: str, out_wire: Optional[str], work: Pa
 
 
 def joint_technique(ev: Any, work: Path, only: Optional[Sequence[str]] = None,
-                    gate_sites: str = "auto") -> Optional[JointTechnique]:
+                    gate_sites: str = "auto", stack: bool = False) -> Optional[JointTechnique]:
     """The joint per-site genome of the Cone; None when it has no Site."""
     try:
         sites = list_cone_sites(ev.exact_v, ev.top, ev.rel, work / "sites", parts=getattr(ev, "parts", 1),
@@ -69,7 +69,8 @@ def joint_technique(ev: Any, work: Path, only: Optional[Sequence[str]] = None,
     except Exception as exc:
         logger.warning("site listing failed: %s", exc)
         return None
-    t = JointTechnique(sites, ev.exact_v, ev.top, ev.rel, max_sites=MAX_JOINT_SITES * getattr(ev, "parts", 1), only=only)
+    t = JointTechnique(sites, ev.exact_v, ev.top, ev.rel, max_sites=MAX_JOINT_SITES * getattr(ev, "parts", 1), only=only,
+                       stack=stack)
     return t if t.genes else None
 
 
@@ -164,7 +165,7 @@ def explore_cone(ev: Any, cone_v: Path, meta_json: Optional[Path], work: Path, c
             r["id"] = f"{tag}:{r['n']}"
             rows.append(r)
 
-    joint = joint_technique(ev, work, only, cfg.gate_sites)
+    joint = joint_technique(ev, work, only, cfg.gate_sites, cfg.stack)
     if joint is not None:
         res = _search(joint, ev, work, cfg, primary)
         if res is not None:
