@@ -13,7 +13,7 @@ from .metrics import REGISTRY
 
 __all__ = ["QualityError", "Constraint", "QualitySpec"]
 
-_ORDER = ("wce", "med", "mred", "er", "rmse")
+_ORDER = ("wce", "med", "mred", "wcre", "er", "rmse")
 _KNOWN = sorted(list(REGISTRY) + ["app"])
 _RE = re.compile(r"^([A-Za-z_]\w*)\s*(?:\[([^\]]*)\])?\s*(<=|>=|<|>)\s*"
                  r"([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*(%)?$")

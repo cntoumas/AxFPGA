@@ -79,13 +79,15 @@ class DesignEvaluator(GoalMixin):
         else:
             n = min(len(rows), len(self.exact_rows))
             if self.points:
-                per = {p["name"]: error_metrics(decoded(p["fmt"], self.exact_rows, p["key"], self.skip, n),
-                                                decoded(p["fmt"], rows, p["key"], self.skip, n), p["fmt"].width or 0)
-                       for p in self.points}
+                per = {}
+                for p in self.points:
+                    e = decoded(p["fmt"], self.exact_rows, p["key"], self.skip, n)
+                    a = p["fmt"].align(e, decoded(p["fmt"], rows, p["key"], self.skip, n))
+                    per[p["name"]] = error_metrics(e, a, p["fmt"].width or 0)
                 errs = flat_errors(per, self.signals)
             else:
                 e = decoded(self.fmt, self.exact_rows, self.wire, self.skip, n)
-                a = decoded(self.fmt, rows, self.wire, self.skip, n)
+                a = self.fmt.align(e, decoded(self.fmt, rows, self.wire, self.skip, n))
                 errs = error_metrics(e, a, getattr(self.fmt, "width", 0) or 0)
             msgs, viol = violations(errs, self.search_limits)
             rec.update(ok=True, feasible=not msgs, errors=errs, violation=viol, violations=msgs)

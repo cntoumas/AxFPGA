@@ -63,7 +63,7 @@ def test_non_lane_formats_unchanged():
     exact = [{"w": v} for v in (5, 0xFFFF, 100, 0)]
     approx = [{"w": v} for v in (7, 0xFFFE, 90, 3)]
     st = error_stats(f, exact, approx, "w", 0)
-    assert st == {"wce": 10.0, "med": 4.0, "mred": pytest.approx((2 / 5 + 1 / 1 + 10 / 100) / 3), "er": 1.0,
+    assert st == {"wce": 10.0, "med": 4.0, "mred": pytest.approx((2 / 5 + 1 / 1 + 10 / 100) / 3), "er": 1.0, "wcre": 1.0,
                   "samples": 4, "format": "s16"}
 
 

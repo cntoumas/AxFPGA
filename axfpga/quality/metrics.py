@@ -53,6 +53,12 @@ def _mred(e, a, o):
     return float((d[nz] / np.abs(e[nz])).mean()) if nz.any() else 0.0
 
 
+def _wcre(e, a, o):
+    d = np.abs(e - a)
+    nz = e != 0
+    return float((d[nz] / np.abs(e[nz])).max()) if nz.any() else 0.0
+
+
 def _er(e, a, o):
     d = np.abs(e - a)
     return float((d > 0).mean()) if d.size else 0.0
@@ -76,6 +82,7 @@ REGISTRY: Dict[str, Metric] = {m.name: m for m in (
     Metric("wce", "WCE", False, "", False, _wce),
     Metric("med", "MED", False, "", False, _med),
     Metric("mred", "MRED", False, "", True, _mred),
+    Metric("wcre", "WCRE", False, "", True, _wcre),
     Metric("er", "ER", False, "", True, _er),
     Metric("rmse", "RMSE", False, "", False, _rmse),
     Metric("sqnr", "SQNR", True, "dB", False, lambda e, a, o: sqnr_db(e, a)),
@@ -83,7 +90,7 @@ REGISTRY: Dict[str, Metric] = {m.name: m for m in (
     Metric("psnr", "PSNR", True, "dB", False, _psnr, ("peak",)),
     Metric("agreement", "AGREEMENT", True, "%", True, _agreement, ("thr",)),
 )}
-ERROR_METRICS = ("wce", "med", "mred", "er", "rmse")
+ERROR_METRICS = ("wce", "med", "mred", "wcre", "er", "rmse")
 
 
 def decoded(fmt: NumberFormat, rows: Sequence[Mapping[str, int]], wire: str, skip: int, n: Optional[int] = None) -> np.ndarray:
@@ -102,9 +109,9 @@ def error_stats(fmt: NumberFormat, exact_rows, approx_rows, wire: str, skip: int
     """wce/med/mred/er/samples/format of one output on the decoded values, plus the requested extra metrics."""
     n = min(len(exact_rows), len(approx_rows))
     e = decoded(fmt, exact_rows, wire, skip, n)
-    a = decoded(fmt, approx_rows, wire, skip, n)
+    a = fmt.align(e, decoded(fmt, approx_rows, wire, skip, n))
     out: Dict[str, float] = {
-        "wce": _wce(e, a, {}), "med": _med(e, a, {}), "mred": _mred(e, a, {}), "er": _er(e, a, {}),
+        "wce": _wce(e, a, {}), "med": _med(e, a, {}), "mred": _mred(e, a, {}), "wcre": _wcre(e, a, {}), "er": _er(e, a, {}),
         "samples": int(e.size), "format": str(fmt),
     }
     for name in extra:

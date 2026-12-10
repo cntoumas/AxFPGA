@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from axfpga.explore.evaluate import ConeEvaluator
-from axfpga.explore.probe import DesignProbe, write_probe_shell
+from axfpga.explore.probe import DesignProbe, probe_vectors, write_probe_shell
 from axfpga.quality.formats import NumberFormat
 
 # the Cone has two outputs and neither is the relaxed wire: p is built from both in the top
@@ -115,3 +115,17 @@ def test_search_cost_checks_dsp_mappings(tmp_path):
     assert calls[:2] == [(False, "full"), (True, "full")] and ev.dsp_level == "multonly"
     assert ev._cost(tmp_path / "cone.v", "cand")["dsp_packing"] == "multonly"
     assert calls[-1] == (True, "multonly")
+
+
+def test_probe_vectors_cover_every_input_bit():
+    table = [{"B": x & 63, "A": x >> 6} for x in range(1 << 14)]   # exhaustive table, B in the low bits
+    vecs = probe_vectors(table, sequential=False)
+    assert len(vecs) == 4096 and len({v["A"] for v in vecs}) == 256 and {v["B"] & 1 for v in vecs} == {0, 1}
+    assert vecs == probe_vectors(table, sequential=False)
+
+
+def test_probe_vectors_keep_a_sequential_stream_in_order():
+    stream = [{"x": i} for i in range(10000)]
+    assert probe_vectors(stream, sequential=True) == stream[:4096]
+    assert probe_vectors(stream[:100], sequential=False) == stream[:100]
+

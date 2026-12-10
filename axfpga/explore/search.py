@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import random
 import threading
 import time
@@ -28,6 +29,8 @@ EARLY_STOP = 30
 POP_SIZE = 12                        # population / neighbourhood of the mealpy baselines
 STALE_GENERATIONS = 5                # NSGA-II stops after this many generations without a new point
 MIGRATE_EVERY = 3                    # island NSGA-II: generations between migrations
+MUTATION = float(os.environ.get("AXFPGA_MUTATION", "").strip() or 0)   # per-gene mutation probability (0: pymoo default)
+NO_ENUM = os.environ.get("AXFPGA_NO_ENUM", "").strip() == "1"   # run the search algorithm even where the space fits the budget
 MIGRANTS = 4                         # front points each island sends to the next one
 SWEEP_LIMIT = 96
 WATCHDOG_GRACE_S = 120
@@ -162,6 +165,10 @@ class Exploration:
     def evaluate(self, genome: Dict[str, Any], phase: str = "search") -> Dict[str, Any]:
         genome = self.tech.canonical(genome)
         key = genome_key(genome)
+        if phase == "search" and self.t0 and (time.time() - self.t0) > self.budget_s and key not in self._memo:
+            # time is up inside a generation: the rest of its offspring stay unevaluated
+            return {"n": None, "objectives": None, "mo_objectives": None, "feasible": False, "violation": 1e6,
+                    "fitness": float("inf"), "cost": None, "skipped": True}
         with self._lock:
             self.calls += 1
             if key in self._memo:
@@ -320,6 +327,9 @@ class Exploration:
         from pymoo.core.problem import Problem
         from pymoo.core.termination import NoTermination
         from pymoo.core.variable import Choice, Integer
+        from pymoo.operators.mutation.pm import PM
+        from pymoo.operators.mutation.rm import ChoiceRandomMutation
+        from pymoo.operators.repair.rounding import RoundingRepair
         from pymoo.operators.selection.tournament import TournamentSelection
         from pymoo.operators.survival.rank_and_crowding import RankAndCrowding
         from pymoo.problems.static import StaticProblem
@@ -368,10 +378,14 @@ class Exploration:
                 if key not in seen and len(seeds) < pop_size:
                     seen.add(key)
                     seeds.append(g)
+            mutation = None
+            if MUTATION > 0:
+                mutation = {Integer: PM(vtype=float, repair=RoundingRepair(), prob=1.0, prob_var=MUTATION),
+                            Choice: ChoiceRandomMutation(prob=1.0, prob_var=MUTATION)}
             algorithm = MixedVariableGA(
                 pop_size=pop_size, n_offsprings=pop_size, sampling=Population.new("X", [encode(g) for g in seeds]),
                 mating=MixedVariableMating(selection=TournamentSelection(func_comp=binary_tournament),
-                                           eliminate_duplicates=dedup),
+                                           mutation=mutation, eliminate_duplicates=dedup),
                 survival=RankAndCrowding(), eliminate_duplicates=dedup, advance_after_initial_infill=True)
             algorithm.tournament_type = "comp_by_dom_and_crowding"      # what NSGA2 sets for its binary tournament
             algorithm.setup(problem, termination=NoTermination(), seed=self.seed + 1000 * i, verbose=False)
@@ -674,7 +688,7 @@ class Exploration:
         if tech.method == "bisect":
             strategy = "bisection"
             self._bisect()
-        elif size <= self.budget_fe or tech.method == "enumerate":
+        elif (size <= self.budget_fe and not NO_ENUM) or tech.method == "enumerate":
             strategy = "exhaustive"
             self._exhaustive()
         else:

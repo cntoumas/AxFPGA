@@ -6,6 +6,7 @@ import dataclasses
 import json
 import logging
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -484,7 +485,7 @@ def _prepare(spec: DesignSpec, estimator: FpgaEstimator, cfg: RunConfig, work_di
     evaluators: Dict[str, Any] = {}
     if signals:
         evaluators = _quality_evaluators(spec, bench, meta, ports, signals)
-        for s in bounded(signals) if goal_metric else ():
+        for s in bounded(signals) if goal_metric and not GATE_ALL else ():
             evaluators[s.name]._quality = evaluators[s.name].quality.gating(_metric_key(s.metric), s.bound)
         evaluator = evaluator or stimulus_owner(evaluators)
         quality = evaluator.quality
@@ -492,7 +493,7 @@ def _prepare(spec: DesignSpec, estimator: FpgaEstimator, cfg: RunConfig, work_di
         if evaluator is None:
             evaluator = _quality_evaluator(spec, bench, meta, ports)
         quality = _resolve_quality(evaluator, bench)
-        if goal_metric:
+        if goal_metric and not GATE_ALL:
             quality = quality.gating(_metric_key(bench["metric"]), bench["bound"])
             evaluator._quality = quality
     vectors, ctx = evaluator.build_stimulus(spec.id)
@@ -626,7 +627,7 @@ def _netcheck(d: Prepared, cfg: RunConfig):
             if wire not in outs:
                 raise Unsupported(f"{wire} is not a top output")
             pairs = [(wire, d.evaluator)]
-        specs = [(OutputSpec(n, ev.fmt, bool(getattr(ev, "legacy_modular", False)), bool(getattr(ev, "signed", False))),
+        specs = [(OutputSpec(n, ev.fmt, bool(getattr(ev, "legacy_modular", False) or ev.fmt.wrap), bool(getattr(ev, "signed", False) or ev.fmt.wrap)),
                   ev.quality) for n, ev in pairs]
         return MappedNetlist(d.exact_map_j, d.top), specs
 
@@ -802,7 +803,7 @@ def _report(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig, accepted: Opt
         from axfpga.quality.metrics import decoded as _decoded
         n_rows = min(len(exact_out), len(approx_out))
         e_col = _decoded(ev.fmt, exact_out, wire, d.skip, n_rows)
-        a_col = _decoded(ev.fmt, approx_out, wire, d.skip, n_rows)
+        a_col = ev.fmt.align(e_col, _decoded(ev.fmt, approx_out, wire, d.skip, n_rows))
         errors_full = error_metrics(e_col, a_col, int(getattr(ev.fmt, "width", 0) or 0))
         errors_full["domain"] = "application stream, relaxed output decoded in its number format"
     except Exception as exc:
@@ -927,6 +928,7 @@ def _search_limits(d: Prepared) -> Tuple[Dict[str, float], str]:
     return limits, "nerr"
 
 
+GATE_ALL = os.environ.get("AXFPGA_GATE_ALL", "").strip() == "1"     # every quality constraint rejects, not only the goal metric
 NO_CONE_PROOF = "N/A (design-level technique; errors measured on application stream)"
 BENCHMARK_SPECIFIC = ("ppg_design",)      # matches AxBench's UB1BPPG_* cells by name: opt-in through AXFPGA_TECHNIQUES
 DESIGN_POPULATION = 24

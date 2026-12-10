@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import random
 import subprocess
 import threading
 import time
@@ -23,6 +24,14 @@ logger = logging.getLogger("axfpga.explore")
 PROBE_VECTORS = 4096
 SHELL_FILE, SPEC_FILE, SIM_SHELL_FILE = "probe_shell.v", "probe.json", "probe_sim_shell.v"
 SIM_TIMEOUT_S = 900
+
+
+def probe_vectors(vectors: List[Dict[str, int]], sequential: bool, n: int = PROBE_VECTORS) -> List[Dict[str, int]]:
+    """At most n vectors: a seeded random subset of a combinational stimulus (a prefix of an enumerated table fixes the
+    high-order inputs), the first n cycles of a sequential stream."""
+    if len(vectors) <= n or sequential:
+        return list(vectors[:n])
+    return [vectors[i] for i in sorted(random.Random(0).sample(range(len(vectors)), n))]
 
 
 def write_probe_shell(design_v: Path, top: str, cone_module: str, out: Path) -> Path:
@@ -50,7 +59,7 @@ class DesignProbe:
         self.shell_v, self.fmt, self.wire, self.skip = Path(shell_v), fmt, wire, int(skip)
         self.work = Path(work_dir)
         self.work.mkdir(parents=True, exist_ok=True)
-        self.vectors = list(vectors[:PROBE_VECTORS])
+        self.vectors = probe_vectors(list(vectors), sequential=bool(sim_kw.get("clk")))
         self.points, self.signals = list(points or []), list(signals or [])
         self.cost_shell_v = self.shell_v           # the shell synthesized for in-context costs, never an exposed copy
         self._fmts = {p["key"]: NumberFormat.parse(p["format"]) for p in self.points}
@@ -96,10 +105,11 @@ class DesignProbe:
             return None
         if self.points:
             from axfpga.signals import RelaxedSignal, flat_errors
-            per = {p["name"]: error_metrics(self.exact[p["key"]], vals[p["key"]], self._fmts[p["key"]].width or 0)
+            per = {p["name"]: error_metrics(self.exact[p["key"]], self._fmts[p["key"]].align(self.exact[p["key"]], vals[p["key"]]),
+                                            self._fmts[p["key"]].width or 0)
                    for p in self.points}
             return flat_errors(per, [RelaxedSignal(**s) for s in self.signals])
-        return error_metrics(self.exact, vals, self.fmt.width or 0)
+        return error_metrics(self.exact, self.fmt.align(self.exact, vals), self.fmt.width or 0)
 
     def same(self, a_v: Path, b_v: Path) -> bool:
         """Two Cones give the same relaxed-wire values (a re-mapping must not change the function)."""

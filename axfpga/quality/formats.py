@@ -8,7 +8,7 @@ from typing import List, Optional
 
 from .errors import QualityError
 
-_FMT = re.compile(r"^(sm|s|u)(\d+)?(?:q(\d+))?(?:x(\d+))?$")
+_FMT = re.compile(r"^(sm|s|u)(\d+)?(w)?(?:q(\d+))?(?:x(\d+))?$")
 
 
 @dataclass(frozen=True)
@@ -17,6 +17,7 @@ class NumberFormat:
     width: Optional[int] = None     # None until bound to a wire
     frac: int = 0
     lanes: int = 1                  # packed bus of N words of this format, lane 0 in the LSBs
+    wrap: bool = False              # modular word: an error is the circular distance of two values, not their difference
 
     @classmethod
     def parse(cls, text: str, wire: str = "") -> "NumberFormat":
@@ -25,15 +26,18 @@ class NumberFormat:
             raise QualityError(f"axc_format of '{wire}': cannot parse '{text}'; expected u|s|sm [width] [q frac] [x lanes], e.g. 'sm16q9', 's8x16'")
         kind = m.group(1)
         width = int(m.group(2)) if m.group(2) is not None else None
-        frac = int(m.group(3)) if m.group(3) is not None else 0
-        lanes = int(m.group(4)) if m.group(4) is not None else 1
+        wrap = m.group(3) is not None
+        frac = int(m.group(4)) if m.group(4) is not None else 0
+        lanes = int(m.group(5)) if m.group(5) is not None else 1
+        if wrap and kind != "s":
+            raise QualityError(f"axc_format of '{wire}': the wrap flag 'w' applies to two's complement words only, in '{text}'")
         if lanes < 1:
             raise QualityError(f"axc_format of '{wire}': lane count must be at least 1 in '{text}'")
         if width is not None and width < 1:
             raise QualityError(f"axc_format of '{wire}': cannot parse '{text}'; expected u|s|sm [width] [q frac], e.g. 'sm16q9'")
         if width is not None and frac > width:
             raise QualityError(f"axc_format of '{wire}': fractional bits {frac} exceed the width {width}")
-        return cls(kind, width, frac, lanes)
+        return cls(kind, width, frac, lanes, wrap)
 
     def bind(self, wire_width: int, wire: str = "") -> "NumberFormat":
         """Fill in the lane width (default: the wire width over the lanes) and check it against the wire."""
@@ -64,6 +68,15 @@ class NumberFormat:
             return -mag if (value >> (w - 1)) & 1 else mag
         return value
 
+    def align(self, e, a):
+        """Approximate values a (decoded, numpy) moved by whole multiples of 2^width onto the branch nearest to the exact e
+        for a wrapping format, so that |e - a| is the circular distance. Other formats: a unchanged."""
+        if not self.wrap:
+            return a
+        m = float(1 << self._w())
+        d = a - e
+        return e + d - m * (d / m).round()
+
     def decode_lanes(self, value: int) -> List[int]:
         """Decoded lanes of a packed word, lane 0 first."""
         w, m, value = self._w(), (1 << self._w()) - 1, int(value)
@@ -90,5 +103,5 @@ class NumberFormat:
         return float((1 << w) - 1) if self.kind == "u" else float((1 << (w - 1)) - 1)
 
     def __str__(self) -> str:
-        return (f"{self.kind}{'' if self.width is None else self.width}{'q%d' % self.frac if self.frac else ''}"
+        return (f"{self.kind}{'' if self.width is None else self.width}{'w' if self.wrap else ''}{'q%d' % self.frac if self.frac else ''}"
                 f"{'x%d' % self.lanes if self.lanes > 1 else ''}")

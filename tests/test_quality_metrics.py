@@ -14,10 +14,10 @@ def arr(*x):
 
 
 def test_registry_flags():
-    assert set(REGISTRY) == {"wce", "med", "mred", "er", "rmse", "sqnr", "snr", "psnr", "agreement"}
-    assert [REGISTRY[m].higher_is_better for m in ("wce", "med", "mred", "er", "rmse")] == [False] * 5
+    assert set(REGISTRY) == {"wce", "med", "mred", "wcre", "er", "rmse", "sqnr", "snr", "psnr", "agreement"}
+    assert [REGISTRY[m].higher_is_better for m in ("wce", "med", "mred", "wcre", "er", "rmse")] == [False] * 6
     assert all(REGISTRY[m].higher_is_better for m in ("sqnr", "snr", "psnr", "agreement"))
-    assert {m for m, v in REGISTRY.items() if v.ratio} == {"mred", "er", "agreement"}
+    assert {m for m, v in REGISTRY.items() if v.ratio} == {"mred", "wcre", "er", "agreement"}
     assert REGISTRY["psnr"].unit == "dB" and REGISTRY["agreement"].unit == "%"
 
 
@@ -125,3 +125,34 @@ def test_sqnr_psnr_match_legacy():
     assert sqnr_db(e, a) == ab._sqnr_db(e, a)
     assert psnr_db(e, a, 255.0) == ab._psnr_db(e, a, 255.0)
     assert sqnr_db(np.zeros(3), a[:3]) == ab._sqnr_db(np.zeros(3), a[:3])
+
+
+def test_wcre_is_the_largest_relative_error_over_nonzero_exact_values():
+    assert compute("wcre", arr(10, 0, 4, 8), arr(7, 3, 4, 12)) == 0.5
+
+
+def test_wrap_format_error_is_the_circular_distance():
+    fmt = NumberFormat.parse("s8w").bind(8)
+    assert fmt.wrap and str(fmt) == "s8w"
+    # exact 127 and -128 are one step apart on the ring: approximating 127 by 128 (wraps to -128) is an error of 1
+    rows_e = [{"O": 127}, {"O": 0x80}, {"O": 5}]
+    rows_a = [{"O": 0x80}, {"O": 127}, {"O": 5}]
+    st = error_stats(fmt, rows_e, rows_a, "O", 0)
+    assert st["wce"] == 1.0 and st["er"] == pytest.approx(2 / 3)
+    plain = error_stats(NumberFormat.parse("s8").bind(8), rows_e, rows_a, "O", 0)
+    assert plain["wce"] == 255.0
+
+
+def test_wrap_format_keeps_errors_that_do_not_cross():
+    fmt = NumberFormat.parse("s8w").bind(8)
+    e = np.array([3.0, -100.0, 60.0])
+    a = np.array([5.0, -90.0, 60.0])
+    assert np.array_equal(fmt.align(e, a), a)
+    assert np.array_equal(NumberFormat.parse("s8").bind(8).align(e, a), a)
+
+
+def test_wrap_flag_is_for_twos_complement_only():
+    from axfpga.quality import QualityError
+    with pytest.raises(QualityError):
+        NumberFormat.parse("u8w")
+    assert NumberFormat.parse("s8wq3").frac == 3

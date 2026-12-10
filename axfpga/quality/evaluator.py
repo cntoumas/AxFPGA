@@ -105,7 +105,8 @@ class QualityEvaluator:
         if not cs:
             return {}
         n = min(len(exact), len(approx))
-        e, a = decoded(self.fmt, exact, wire, skip, n), decoded(self.fmt, approx, wire, skip, n)
+        e = decoded(self.fmt, exact, wire, skip, n)
+        a = self.fmt.align(e, decoded(self.fmt, approx, wire, skip, n))
         out = {}
         for c in cs:
             opts = dict(c.opts)
@@ -126,7 +127,8 @@ class QualityEvaluator:
         elif q is not None and q.builtin_higher():
             c = q.builtin_higher()[0]
             n = min(len(exact), len(approx))
-            e, a = decoded(self.fmt, exact, wire, skip, n), decoded(self.fmt, approx, wire, skip, n)
+            e = decoded(self.fmt, exact, wire, skip, n)
+            a = self.fmt.align(e, decoded(self.fmt, approx, wire, skip, n))
             opts = dict(c.opts)
             if c.metric == "psnr":
                 opts.setdefault("peak", self.fmt.peak)

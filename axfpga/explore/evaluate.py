@@ -22,6 +22,7 @@ from axfpga.activity_power import estimate_dynamic_power, run_vector_sim
 from axfpga.cone_interface import parse_cone_interface
 from axfpga.config import PARETO_GOALS, xilinx_sim_lib, yosys_cmd
 from axfpga.dsp_guard import dsp_used, same_function
+from axfpga.quality.formats import NumberFormat
 from axfpga.estimator import FALLBACKS, FpgaEstimator
 
 logger = logging.getLogger("axfpga.explore")
@@ -33,7 +34,7 @@ POWER_VECTORS = 256
 OBJECTIVES = ("cost", "power_mw", "depth")      # all minimized
 # candidates that instantiate Xilinx primitives need the Yosys simulation models to compile
 _XILINX_PRIM = re.compile(r"\b(LUT[1-6](?:_2)?|CARRY4|MUXF[78]|FDRE|FDSE|FDCE|FDPE|DSP48E1)\s*(#|\w+\s*\()")
-LOWER_METRICS = ("wce", "med", "mred", "er", "rmse")
+LOWER_METRICS = ("wce", "med", "mred", "wcre", "er", "rmse")
 ERR_CAP = 4.0           # (metric, error) goals: the search covers errors up to this multiple of each limit
 CONTEXT_MAX_S = 30.0    # in-context costing only when the exact design synthesizes within this time
 
@@ -232,6 +233,7 @@ class ConeEvaluator(GoalMixin):
         self.fmt_kind = fmt["kind"] if fmt else ("s" if info.get("signed") else "u")
         self.fmt_width = fmt["width"] if fmt else info["width"]
         self.fmt_lanes = int((fmt or {}).get("lanes") or 1)
+        self.fmt_wrap = bool((fmt or {}).get("wrap"))
         self.err_width = self.fmt_width
         # inout ports (a cone can drive a bus it also reads) are connected once, as outputs;
         # the testbench drives them weakly, so the bits the cone only reads carry stimulus
@@ -446,6 +448,8 @@ endmodule
             errs = self.probe.errors(Path(cand_v))
         else:
             vals = self._simulate(Path(cand_v), "cand")
+            if vals is not None and self.fmt_wrap:
+                vals = NumberFormat("s", self.fmt_width, wrap=True).align(self.exact_vals, vals)
             errs = None if vals is None else error_metrics(self.exact_vals, vals, self.fmt_width)
         if errs is None:
             rec = {"ok": False, "feasible": False, "errors": None, "violation": 1e6, "violations": ["does not simulate"],

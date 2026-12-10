@@ -31,7 +31,7 @@ def test_options():
 @pytest.mark.parametrize("text,msg", [
     ("wce 26", "cannot parse constraint 'wce 26'; expected metric op number, e.g. 'wce<=26'"),
     ("", "cannot parse constraint ''"),
-    ("bogus<=3", "unknown metric 'bogus' (known: agreement, app, er, med, mred, psnr, rmse, snr, sqnr, wce)"),
+    ("bogus<=3", "unknown metric 'bogus' (known: agreement, app, er, med, mred, psnr, rmse, snr, sqnr, wce, wcre)"),
     ("wce>=3", "'wce>=3' has the wrong direction; wce is lower-is-better (use <= or <)"),
     ("psnr<=3", "'psnr<=3' has the wrong direction; psnr is higher-is-better (use >= or >)"),
     ("wce<=3; wce<=4", "duplicate constraint on 'wce'"),
