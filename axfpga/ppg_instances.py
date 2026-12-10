@@ -162,6 +162,25 @@ def prune_instances(code: str, top: str, plan: Dict[str, Dict[Cell, int]], h: Op
     return out + "\n" + "\n".join(extra) + "\n" + _CONST
 
 
+class _SigMap:
+    """Bits mapped through the module's connections (lhs <- rhs) to their canonical driver bit."""
+
+    def __init__(self, module):
+        self.mapping = {}
+        for conn in module.connections():
+            for lhs, rhs in zip(conn[0].to_sigbit_vector(), conn[1].to_sigbit_vector()):
+                self.mapping[lhs] = rhs
+
+    def __call__(self, sig):
+        from pyosys import libyosys as ys
+        out = ys.SigSpec()
+        for bit in ys.SigSpec(sig).to_sigbit_vector():
+            while bit in self.mapping:
+                bit = self.mapping[bit]
+            out.append(bit)
+        return out
+
+
 def fanin_instances(files: Sequence[str], top: str, targets: Iterable[str], paths: Iterable[str]) -> Set[str]:
     """Multiplier instance paths with a cell in the transitive fan-in (through registers) of the target wires."""
     from pyosys import libyosys as ys
@@ -171,7 +190,7 @@ def fanin_instances(files: Sequence[str], top: str, targets: Iterable[str], path
     d = ys.Design()
     ys.run_pass("read_verilog -sv " + " ".join(str(f) for f in files) + f"; hierarchy -top {top}; proc; flatten", d)
     m = d.module(ys.IdString("\\" + top))
-    sigmap = ys.SigMap(m)
+    sigmap = _SigMap(m)
     driver: Dict[Tuple[str, int], object] = {}
     for cell in m.cells_.values():
         for pid, sig in cell.connections().items():
