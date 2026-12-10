@@ -157,7 +157,6 @@
                 "front": { "type": "array", "description": "Non-dominated feasible points, in the order of the goal." },
                 "corners": { "type": "object", "description": "Best point per goal." },
                 "hypervolume": { "type": "number" },
-                "lut_refinement": { "type": "object" },
                 "check": { "type": "object", "description": "Whole-design walk: tries, passed, reject reasons." } } } }
           }
         },

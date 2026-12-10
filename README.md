@@ -104,62 +104,12 @@ uv sync --extra dev
 One design:
 
 ```bash
-.venv/bin/axfpga -i my_design.v -o build/my_design
-.venv/bin/axfpga -i my_design.v -o build/my_design_timing --goal timing --budget 300
+.venv/bin/axfpga -i tests/data/toy_add.v -o build/toy
+.venv/bin/axfpga -i tests/data/toy_add.v -o build/toy_timing --goal timing --budget 300
 ```
 
 The output folder holds `result.json` (format in `docs/schema/result.schema.json`), `flow_summary.json`,
 the approximate top level, the exact and approximate mapped netlists, and an SDC file.
-
-## Benchmarks
-
-### AxBench
-
-13 designs from the Verilog version of [AxBench](https://axbench.github.io/): Brent-Kung and Kogge-Stone
-adders (16 and 32 bit), array multipliers (16 and 32 bit), FIR filter, Sobel filter, forward and inverse
-kinematics, k-means, a neural network and the Sobel neural processing unit. The RTL is read from an AxBench
-Verilog checkout at `AXFPGA_AXBENCH_ROOT`. `benchmarks/axbench/` holds the quality annotations of every design
-(`annotations.py`) and the application plugins that generate their stimulus and compute their application
-metric (PSNR, accuracy, ...).
-
-```bash
-# every design except sobel_npu (needs more than 15 GB of memory; add -b sobel_npu to run it)
-.venv/bin/python scripts/run_suite.py --out-dir runs/my_run --build-dir build/my_run --jobs 4
-
-# a few designs, LUTs vs WCE, no proofs
-AXFPGA_GOAL=lut_wce AXFPGA_PROVE=0 AXFPGA_FRONT_POINTS=8 \
-  .venv/bin/python scripts/run_suite.py --out-dir runs/lutwce --build-dir build/lutwce \
-  -b fir_filter -b kogge_stone_16b
-.venv/bin/python scripts/lut_wce_report.py runs/lutwce/results.json
-```
-
-### EvoApproxLib
-
-22 adder and multiplier families of [EvoApproxLib](https://ehw.fit.vutbr.cz/evoapproxlib/) (7 to 16 bit,
-signed and unsigned), in `benchmarks/evoapprox/`:
-
-| Path | Contents |
-|:--|:--|
-| `<family>_exact.v` | exact word-level operator (`assign O = A * B;`), annotated with the family's largest library WCE |
-| `gate/` | the exact gate-level circuit of 20 families from the library (MIT License, headers kept) |
-| `gate_start/` | the same circuits with the relaxed-output annotation, as gate-level starting points |
-| `exhaustive.py` | stimulus plugin: every input combination up to 16 input bits, 65536 seeded random vectors above |
-
-A family run searches LUTs against WCE without DSPs. The scripts then check the front exhaustively and
-compare it with every library design of the family, synthesized with the same Yosys flow:
-
-```bash
-.venv/bin/axfpga -i benchmarks/evoapprox/mul8u_exact.v -o runs/evo/mul8u --nodsp --goal lut_wce \
-  -s 4096 --plugin benchmarks/evoapprox/exhaustive.py
-.venv/bin/python scripts/evoapprox_library.py --lib <EvoApproxLib checkout> --family mul8u -o runs/evo/lib
-.venv/bin/python scripts/evoapprox_verify.py --run runs/evo/mul8u --family mul8u -o runs/evo/verify_mul8u.csv
-.venv/bin/python scripts/evoapprox_compare.py --run runs/evo/mul8u --lib runs/evo/lib/lib_mul8u.csv \
-  --name mul8u --verified runs/evo/verify_mul8u.csv -o runs/evo/cmp_mul8u
-.venv/bin/python scripts/evoapprox_report.py --dir runs/evo -o runs/evo/summary.md
-```
-
-Gate-level runs use `gate_start/<family>_gate.v` as input; the Cone then has no word-level arithmetic and
-gets gate sites (`AXFPGA_GATE_SITES`).
 
 ### Settings
 
@@ -206,6 +156,56 @@ Environment variables (`axfpga/config.py`); command-line options override them.
 from the SAIF of a post-route timing simulation on the application stimulus; `vivado_saif.py` holds that
 step.
 
+## Benchmarks
+
+### AxBench
+
+13 designs from the Verilog version of AxBench: Brent-Kung and Kogge-Stone
+adders (16 and 32 bit), array multipliers (16 and 32 bit), FIR filter, Sobel filter, forward and inverse
+kinematics, k-means, a neural network and the Sobel neural processing unit. The RTL is read from an AxBench
+Verilog checkout at `AXFPGA_AXBENCH_ROOT`. `benchmarks/axbench/` holds the quality annotations of every design
+(`annotations.py`) and the application plugins that generate their stimulus and compute their application
+metric (PSNR, accuracy, ...).
+
+```bash
+# every design except sobel_npu (needs more than 15 GB of memory; add -b sobel_npu to run it)
+.venv/bin/python scripts/run_suite.py --out-dir runs/my_run --build-dir build/my_run --jobs 4
+
+# a few designs, LUTs vs WCE, no proofs
+AXFPGA_GOAL=lut_wce AXFPGA_PROVE=0 AXFPGA_FRONT_POINTS=8 \
+  .venv/bin/python scripts/run_suite.py --out-dir runs/lutwce --build-dir build/lutwce \
+  -b fir_filter -b kogge_stone_16b
+.venv/bin/python scripts/lut_wce_report.py runs/lutwce/results.json
+```
+
+### EvoApproxLib
+
+22 adder and multiplier families of [EvoApproxLib](https://ehw.fit.vutbr.cz/evoapproxlib/) (7 to 16 bit,
+signed and unsigned), in `benchmarks/evoapprox/`:
+
+| Path | Contents |
+|:--|:--|
+| `<family>_exact.v` | exact word-level operator (`assign O = A * B;`), annotated with the family's largest library WCE |
+| `gate/` | the exact gate-level circuit of 20 families from the library (MIT License, headers kept) |
+| `gate_start/` | the same circuits with the relaxed-output annotation, as gate-level starting points |
+| `exhaustive.py` | stimulus plugin: every input combination up to 16 input bits, 65536 seeded random vectors above |
+
+A family run searches LUTs against WCE without DSPs. The scripts then check the front exhaustively and
+compare it with every library design of the family, synthesized with the same Yosys flow:
+
+```bash
+.venv/bin/axfpga -i benchmarks/evoapprox/mul8u_exact.v -o runs/evo/mul8u --nodsp --goal lut_wce \
+  -s 4096 --plugin benchmarks/evoapprox/exhaustive.py
+.venv/bin/python scripts/evoapprox_library.py --lib <EvoApproxLib checkout> --family mul8u -o runs/evo/lib
+.venv/bin/python scripts/evoapprox_verify.py --run runs/evo/mul8u --family mul8u -o runs/evo/verify_mul8u.csv
+.venv/bin/python scripts/evoapprox_compare.py --run runs/evo/mul8u --lib runs/evo/lib/lib_mul8u.csv \
+  --name mul8u --verified runs/evo/verify_mul8u.csv -o runs/evo/cmp_mul8u
+.venv/bin/python scripts/evoapprox_report.py --dir runs/evo -o runs/evo/summary.md
+```
+
+Gate-level runs use `gate_start/<family>_gate.v` as input; the Cone then has no word-level arithmetic and
+gets gate sites (`AXFPGA_GATE_SITES`).
+
 ## Repository layout
 
 | Path | Contents |
@@ -228,5 +228,5 @@ Cost and power come from Yosys synthesis and are estimates until checked with Vi
 
 ## Acknowledgement
 
-Benchmarks: [AxBench](https://axbench.github.io/) (A. Yazdanbakhsh et al., IEEE Design & Test 2017) and
+Benchmarks: AxBench (A. Yazdanbakhsh et al., IEEE Design & Test 2017) and
 [EvoApproxLib](https://ehw.fit.vutbr.cz/evoapproxlib/) (V. Mrazek et al., DATE 2017; MIT License).
