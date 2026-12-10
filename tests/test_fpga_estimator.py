@@ -110,3 +110,16 @@ endmodule
     res_nodsp = estimator_nodsp.evaluate_netlist(mult_file, top_module="mult16")
     assert res_nodsp["dsps"] == 0
     assert res_nodsp["total_luts"] > 0
+
+
+def test_estimator_device_fields_follow_the_estimator():
+    from axfpga.estimator import FpgaEstimator
+    res = {"total_luts": 17600, "ffs": 3520, "dsps": 8, "ramb36": 6, "ramb18": 0, "device": "xc7z010",
+           "lut_utilization_pct": 100.0}
+    small = FpgaEstimator(family="xc7", device="xc7z010")._device_fields(dict(res))
+    big = FpgaEstimator(family="xc7", device="xc7z020")._device_fields(dict(res))
+    assert small["lut_utilization_pct"] == 100.0 and small["dsp_utilization_pct"] == 10.0
+    assert big["device"] == "xc7z020" and big["lut_utilization_pct"] == round(17600 / 53200 * 100, 3)
+    assert big["dsp_utilization_pct"] == round(8 / 220 * 100, 3)
+
+

@@ -15,7 +15,7 @@ slow = pytest.mark.skipif(not os.environ.get("AXFPGA_SLOW_TESTS"), reason="slow:
 @slow
 def test_rgb2ycbcr_all_three_signals(tmp_path):
     env = dict(os.environ, AXFPGA_PROVE="0", AXFPGA_FRONT_POINTS="4")
-    subprocess.run([str(ROOT / ".venv" / "bin" / "axfpga"), "-i", str(ROOT / "benchmarks" / "rgb2ycbcr" / "rgb2ycbcr.v"),
+    subprocess.run([str(ROOT / ".venv" / "bin" / "axfpga"), "-i", str(ROOT / "tests" / "data" / "rgb2ycbcr.v"),
                     "-o", str(tmp_path / "out"), "--goal", "lut_wce", "--budget", "150"],
                    cwd=ROOT, env=env, check=True, capture_output=True, timeout=7200)
     r = json.loads((tmp_path / "out" / "result.json").read_text())[0]

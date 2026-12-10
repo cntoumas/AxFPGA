@@ -118,7 +118,7 @@
         "domain": { "type": "string" },
         "top": { "type": "string" },
         "device": { "type": "string" },
-        "dsp_inference": { "type": "boolean", "description": "false when synthesized with -nodsp (Phase 4; absent in earlier results)" },
+        "dsp_inference": { "type": "boolean", "description": "false when synthesized with -nodsp (absent in earlier results)" },
         "signals": {
           "type": "object",
           "description": "Errors of every measured point (several relaxed signals only); fallback outputs have no bound.",

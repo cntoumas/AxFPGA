@@ -19,8 +19,8 @@ Vivado is optional and used only for place-and-route sign-off.
 3. **Explore.** Each *site* of the Cone gets one gene: the technique applied there (or none) and its
    depth. A site is an adder, subtractor or multiplier, an internal wire, or the relaxed output bus.
    NSGA-II searches the combinations. Every candidate is synthesized with `synth_xilinx` and simulated,
-   so cost and error are measured, not estimated. The best points of the joint search are then refined
-   LUT by LUT, and whole-Cone and whole-design techniques are searched alongside.
+   so cost and error are measured, not estimated. Whole-Cone and whole-design techniques are searched
+   alongside.
 4. **Select and verify.** Points of the front are put back into the full design, in goal order. A point
    is accepted when it passes, in order: resource savings, intact precise outputs, the quality limits on
    the application stimulus, the same on a held-out stimulus, the netlist check, and SAT proofs
@@ -36,9 +36,6 @@ Vivado is optional and used only for place-and-route sign-off.
 | Technique | Level | What it does |
 |:--|:--|:--|
 | `joint` | Cone | Per-site genome. Sites: `+`, `-`, `*`, unary `-`, `<`/`<=`/`>`/`>=` and shifts (shift amounts untouched). Operators: `trunc` (zero the low operand bits, optional mid correction), `loa` (lower-part OR adder), `nibble` (carry chain cut at 4-bit boundaries), `ppg` (partial-product pruning), `wire` and `out` (low bits of a wire or of the output tied to a constant). A Cone with no word-level arithmetic (a gate netlist) gets two gate sites from the column weight of each gate (partial product `a[i]&b[j]`: i+j; sum logic keeps its inputs' weight; a carry adds one): `gate@pp` with `gppg` (the k lowest-weight partial products tied to 0) and `gate@col` with `gtrunc` (gates below column k tied to 0), `gloa` (below column k sums become OR, carries 0) and `gcut` (carries into columns 4, 8, ..., 4k tied to 0). One operator per site by default; with `--stack on` every operator of a site has its own depth (0: off), so the search picks any combination; a site's operators apply in a fixed order (`trunc`, `ppg`, `loa`, then `nibble` on the adder above the OR part; `gppg`, `gcut`, `gloa`, `gtrunc`), and settings another operator already covers are dropped before evaluation |
-| `joint+lut` | Cone | Front points of `joint`, mapped to 4-LUTs; a greedy search rewrites single LUTs from the pyALS catalog (distance 1 or 2, input dropping, constant 0) |
-| `pyals_catalog` | Cone | One pyALS catalog rewrite applied to every LUT of the Cone |
-| `pyals_prune` | Cone | Low-significance LUTs forced to constant 0, one or several |
 | `out_prune` | Cone | Low bits of the relaxed bus forced to 0 |
 | `ppg_design` | Design | Anti-diagonal partial-product pruning of AxBench array multipliers (`UB1BPPG_*` cells): one depth for all of them, or with `--ppg-granularity instance` one gene per multiplier instance in the fan-in of the bounded relaxed signals (`--ppg-partial on`: cells dropped in weight order, so partial anti-diagonals; `--ppg-comp quarter`: dropped cells may be tied to 1 for a quarter of the dropped weight; `--ppg-shapes diag+rows`: a gene may instead drop a run of partial-product rows). Benchmark-specific: runs only when listed in `AXFPGA_TECHNIQUES`; the word-level `ppg` covers any `*` |
 | `trunc_reg` | Design | Operand truncation of the arithmetic behind internal registers (`--through-registers`) |
@@ -75,6 +72,8 @@ module mac (
 | `axc_precise` | the signal must stay exact |
 | `axc_bound` | maximum error allowed on the relaxed signal |
 | `axc_metric` | the measure the bound applies to: `WCE`, `MED` or `ER` |
+| `axc_quality` | several limits at once, e.g. `"wce<=64; mred<=1%; wcre<=1000%"` (metrics: `wce`, `med`, `mred`, `wcre`, `er`, `rmse`, and `app` for the plugin's application metric) |
+| `axc_format` | number format of the relaxed bus: `u<N>`, `s<N>` (two's complement), `sm<N>` (sign-magnitude), `q<F>` fraction bits, `x<L>` lanes; `s<N>w` measures errors modulo 2^N (wrapping adders) |
 
 Every relaxed signal is its own contract: its error is measured where it is declared and checked against its own
 bound, and a design is accepted only when all hold. All Cones of a design are searched together.
@@ -90,10 +89,12 @@ bound, and a design is accepted only when all hold. All Cones of a design are se
 ## Install
 
 Requirements: Python 3.12, [uv](https://docs.astral.sh/uv/), Icarus Verilog (`iverilog`, `vvp`).
-Yosys 0.70 comes with the `pyosys` wheel; no system Yosys is needed.
+Yosys 0.70 comes with the `pyosys` wheel; no system Yosys is needed. The single-objective baseline
+algorithms (`OriginalTS`, `OriginalSA`, `JADE`, `EliteSingleGA`, `OriginalACOR`) also need
+[mealpy](https://github.com/thieu1995/mealpy) (`uv pip install --no-deps mealpy opfunu pandas`; mealpy pins an old numpy).
 
 ```bash
-git clone --recurse-submodules https://github.com/cntoumas/AxFPGA.git && cd AxFPGA
+git clone https://github.com/cntoumas/AxFPGA.git && cd AxFPGA
 uv sync --extra dev
 .venv/bin/python -m pytest tests
 ```
@@ -103,27 +104,62 @@ uv sync --extra dev
 One design:
 
 ```bash
-.venv/bin/axfpga -i benchmarks/mac/mac.v -o build/mac
-.venv/bin/axfpga -i benchmarks/mac/mac.v -o build/mac_timing --goal timing --budget 300
+.venv/bin/axfpga -i my_design.v -o build/my_design
+.venv/bin/axfpga -i my_design.v -o build/my_design_timing --goal timing --budget 300
 ```
 
 The output folder holds `result.json` (format in `docs/schema/result.schema.json`), `flow_summary.json`,
 the approximate top level, the exact and approximate mapped netlists, and an SDC file.
 
-Benchmark suite (13 AxBench designs and 10 in-house designs, `xc7z010`):
+## Benchmarks
+
+### AxBench
+
+13 designs from the Verilog version of [AxBench](https://axbench.github.io/): Brent-Kung and Kogge-Stone
+adders (16 and 32 bit), array multipliers (16 and 32 bit), FIR filter, Sobel filter, forward and inverse
+kinematics, k-means, a neural network and the Sobel neural processing unit. The RTL is read from an AxBench
+Verilog checkout at `AXFPGA_AXBENCH_ROOT`. `benchmarks/axbench/` holds the quality annotations of every design
+(`annotations.py`) and the application plugins that generate their stimulus and compute their application
+metric (PSNR, accuracy, ...).
 
 ```bash
 # every design except sobel_npu (needs more than 15 GB of memory; add -b sobel_npu to run it)
-.venv/bin/python scripts/run_pyals_yosys_suite.py --out-dir runs/my_run --build-dir build/my_run --jobs 4
+.venv/bin/python scripts/run_suite.py --out-dir runs/my_run --build-dir build/my_run --jobs 4
 
 # a few designs, LUTs vs WCE, no proofs
 AXFPGA_GOAL=lut_wce AXFPGA_PROVE=0 AXFPGA_FRONT_POINTS=8 \
-  .venv/bin/python scripts/run_pyals_yosys_suite.py --out-dir runs/lutwce --build-dir build/lutwce \
+  .venv/bin/python scripts/run_suite.py --out-dir runs/lutwce --build-dir build/lutwce \
   -b fir_filter -b kogge_stone_16b
 .venv/bin/python scripts/lut_wce_report.py runs/lutwce/results.json
 ```
 
-AxBench sources are read from `AXFPGA_AXBENCH_ROOT`.
+### EvoApproxLib
+
+22 adder and multiplier families of [EvoApproxLib](https://ehw.fit.vutbr.cz/evoapproxlib/) (7 to 16 bit,
+signed and unsigned), in `benchmarks/evoapprox/`:
+
+| Path | Contents |
+|:--|:--|
+| `<family>_exact.v` | exact word-level operator (`assign O = A * B;`), annotated with the family's largest library WCE |
+| `gate/` | the exact gate-level circuit of 20 families from the library (MIT License, headers kept) |
+| `gate_start/` | the same circuits with the relaxed-output annotation, as gate-level starting points |
+| `exhaustive.py` | stimulus plugin: every input combination up to 16 input bits, 65536 seeded random vectors above |
+
+A family run searches LUTs against WCE without DSPs. The scripts then check the front exhaustively and
+compare it with every library design of the family, synthesized with the same Yosys flow:
+
+```bash
+.venv/bin/axfpga -i benchmarks/evoapprox/mul8u_exact.v -o runs/evo/mul8u --nodsp --goal lut_wce \
+  -s 4096 --plugin benchmarks/evoapprox/exhaustive.py
+.venv/bin/python scripts/evoapprox_library.py --lib <EvoApproxLib checkout> --family mul8u -o runs/evo/lib
+.venv/bin/python scripts/evoapprox_verify.py --run runs/evo/mul8u --family mul8u -o runs/evo/verify_mul8u.csv
+.venv/bin/python scripts/evoapprox_compare.py --run runs/evo/mul8u --lib runs/evo/lib/lib_mul8u.csv \
+  --name mul8u --verified runs/evo/verify_mul8u.csv -o runs/evo/cmp_mul8u
+.venv/bin/python scripts/evoapprox_report.py --dir runs/evo -o runs/evo/summary.md
+```
+
+Gate-level runs use `gate_start/<family>_gate.v` as input; the Cone then has no word-level arithmetic and
+gets gate sites (`AXFPGA_GATE_SITES`).
 
 ### Settings
 
@@ -135,7 +171,6 @@ Environment variables (`axfpga/config.py`); command-line options override them.
 | `AXFPGA_ALGORITHM` | `NSGA2` | also `PMOTS`, `random`, `OriginalTS`, `greedy` and others in `axfpga/explore/search.py` |
 | `AXFPGA_BUDGET_FE`, `AXFPGA_BUDGET_S` | 1000, 1800 | evaluations and seconds of the joint search |
 | `AXFPGA_POPULATION` | 40 | population size |
-| `AXFPGA_LUT_BUDGET_FE` | 200 | evaluations of the LUT refinement |
 | `AXFPGA_DESIGN_BUDGET_FE` | 300 | evaluations of each whole-design search (`ppg_design`, `trunc_reg`), at most `AXFPGA_BUDGET_FE` |
 | `AXFPGA_SEED` | 1 | search seed |
 | `AXFPGA_JOBS` | 1 | parallel evaluations |
@@ -145,6 +180,9 @@ Environment variables (`axfpga/config.py`); command-line options override them.
 | `AXFPGA_FRONT_POINTS` | 0 | front points synthesized in the full design and reported |
 | `AXFPGA_CHECK_BITS` | 24 | netlist check of accepted and front designs: every input combination up to this many input bits |
 | `AXFPGA_CHECK_SAMPLES` | 16777216 | netlist check above `AXFPGA_CHECK_BITS`: seeded random inputs (both 0: no check) |
+| `AXFPGA_MUTATION` | pymoo default | NSGA-II per-gene mutation probability |
+| `AXFPGA_NO_ENUM` | 0 | 1: run the search algorithm even when the space fits the budget (no exhaustive enumeration) |
+| `AXFPGA_GATE_ALL` | 0 | 1: every `axc_quality` constraint rejects under the error goals, not only the goal's metric |
 | `AXFPGA_STACK` | 0 | `joint`: one depth per operator of a site, so a site's operators combine (`--stack on`) |
 | `AXFPGA_GATE_SITES` | auto | gate sites of gate-level arithmetic: `auto` only in a Cone without word-level arithmetic, `on` also beside it, `off` never |
 | `AXFPGA_THROUGH_REGISTERS` | 0 | also approximate arithmetic behind internal registers |
@@ -173,11 +211,10 @@ step.
 | Path | Contents |
 |:--|:--|
 | `axfpga/` | the framework: Cone extraction, `explore/` (sites, techniques, search, evaluation), acceptance, verification, power, reporting |
-| `benchmarks/` | in-house designs and the AxBench plugins and annotations (`benchmarks/axbench/annotations.py`) |
-| `scripts/` | suite runner, reports, algorithm comparison, Vivado sign-off |
-| `tests/` | unit and integration tests |
-| `docs/` | result schema and literature review |
-| `pyALS*/` | pyALS submodules; the LUT catalog is `pyALS-lut-catalog/lut_catalog.db` |
+| `benchmarks/` | AxBench annotations and plugins (`axbench/`), EvoApproxLib families (`evoapprox/`) |
+| `scripts/` | AxBench suite runner, EvoApproxLib comparison, reports, Vivado sign-off |
+| `tests/` | unit and integration tests; small test designs in `tests/data/` |
+| `docs/` | result schema and design notes |
 
 Run outputs go to `build/` (working files) and `runs/` (reports); both are ignored by git.
 
@@ -187,10 +224,9 @@ Working: annotation, Cone extraction, the technique library, the joint multi-obj
 `lut_wce` goal with full-design fronts, selection by goal, simulation and SAT checks, reporting, and
 Vivado sign-off of the selected netlists.
 
-Cost and power come from Yosys synthesis and are estimates until checked with Vivado. The LUT techniques
-edit a 4-LUT mapping, while costs are counted on the 6-LUT `xc7` mapping.
+Cost and power come from Yosys synthesis and are estimates until checked with Vivado.
 
 ## Acknowledgement
 
-The LUT approximation catalog and parts of the candidate generation build on
-[pyALS](https://github.com/SalvatoreBarone/pyALS) by Salvatore Barone.
+Benchmarks: [AxBench](https://axbench.github.io/) (A. Yazdanbakhsh et al., IEEE Design & Test 2017) and
+[EvoApproxLib](https://ehw.fit.vutbr.cz/evoapproxlib/) (V. Mrazek et al., DATE 2017; MIT License).

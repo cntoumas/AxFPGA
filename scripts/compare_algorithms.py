@@ -16,7 +16,7 @@ from typing import Any, Dict, List
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-DESIGNS = ("image_pipeline", "kinematics_fwd_bhv", "fir_filter", "multiplier_16b")
+DESIGNS = ("kmeans_clustering", "kinematics_fwd", "fir_filter", "multiplier_16b")
 ALGOS = ("NSGA2", "random", "OriginalTS")      # the default and its two baselines; PMOTS via --algos
 # union of the two earlier comparisons (algorithms + ga_family)
 ALL_ALGOS = ("OriginalTS", "OriginalSA", "OriginalACOR", "JADE", "BaseGA", "SingleGA", "EliteSingleGA", "MultiGA",

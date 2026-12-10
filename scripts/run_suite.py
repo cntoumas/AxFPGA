@@ -36,39 +36,18 @@ logger = logging.getLogger("axfpga.suite")
 AXBENCH_ROOT = axbench_root() / "circuits"          # AXFPGA_AXBENCH_ROOT overrides (see axfpga/config.py)
 AXFPGA_ROOT = Path(__file__).resolve().parent.parent
 AXBENCH_PLUGIN_DIR = AXFPGA_ROOT / "benchmarks" / "axbench"   # plugins and annotations.py (attributes of every design)
-BENCH_DIR = AXFPGA_ROOT / "benchmarks"
-# Phase 4: behavioural ('*') drop-ins for the AxBench array multipliers (same module name, ports and timing).
-BEHAVIOURAL_MULT = {
-    "Multiplier_15_0_1000.v": BENCH_DIR / "behavioural" / "Multiplier_15_0_1000_bhv.v",
-    "Multiplier_31_0_3000.v": BENCH_DIR / "behavioural" / "Multiplier_31_0_3000_bhv.v",
-}
-GROUPS = ("axbench", "phase4", "koios")      # "all" means axbench + phase4; koios runs only when asked
 BUILD_DIR = AXFPGA_ROOT / "build" / "suite_run"
 REPORTS_DIR = AXFPGA_ROOT / "reports"
 INNER_JOBS = 3                 # concurrent candidate evaluations inside one benchmark (--inner-jobs)
 
-EST_COST = {"sobel_npu": 100, "kinematics_inv": 60, "neural_network": 40, "multiplier_32b": 25, "kinematics_fwd": 15,
-            # Phase 4 designs: first estimates, not yet measured (tune from build/*/stats.json after the first run)
-            "sobel_npu_bhv": 80, "kinematics_inv_bhv": 40, "fft64_psd": 30, "image_pipeline": 20, "conv2d_3x3": 20,
-            "neural_network_bhv": 20, "kinematics_fwd_bhv": 10, "multiplier_32b_bhv": 10}
-EST_GB = {"sobel_npu": 10.0, "kinematics_inv": 3.5, "multiplier_32b": 1.0, "kinematics_fwd": 2.0, "neural_network": 1.0,  # sobel_npu: 6.7 GB yosys, 9.3 GB iverilog miter
-          # Phase 4 designs: first estimates, not yet measured
-          "sobel_npu_bhv": 6.0, "kinematics_inv_bhv": 3.0, "kinematics_fwd_bhv": 2.0, "fft64_psd": 1.5,
-          "image_pipeline": 1.0, "conv2d_3x3": 1.0, "neural_network_bhv": 1.0, "multiplier_32b_bhv": 0.6}
+EST_COST = {"sobel_npu": 100, "kinematics_inv": 60, "neural_network": 40, "multiplier_32b": 25, "kinematics_fwd": 15}
+EST_GB = {"sobel_npu": 10.0, "kinematics_inv": 3.5, "multiplier_32b": 1.0, "kinematics_fwd": 2.0, "neural_network": 1.0}  # sobel_npu: 6.7 GB yosys, 9.3 GB iverilog miter
 DEFAULT_GB = 0.4
 BASE_GB = 1.4
 RESERVE_GB = 2.0               # never plan to use the last RESERVE_GB of available memory
 HOLD_S = 120                   # cooldown after a watchdog kill
 KILL_BELOW_GB = 1.2            # watchdog: below this much available memory the newest benchmark is stopped and requeued
 
-
-
-def _raw_benchmark_suite() -> List[Dict[str, Any]]:
-    """The 13 AxBench designs followed by the Phase-4 designs (see _phase4_suite)."""
-    axbench = _axbench_suite()
-    for b in axbench:
-        b["group"] = "axbench"
-    return axbench + _phase4_suite(axbench)
 
 
 def _axbench_suite() -> List[Dict[str, Any]]:
@@ -282,46 +261,11 @@ def _axbench_suite() -> List[Dict[str, Any]]:
     ]
 
 
-def _behavioural_variant(b: Dict[str, Any]) -> Dict[str, Any]:
-    """The design with its AxBench array multiplier replaced by the behavioural one (id suffix _bhv)."""
-    files = [BEHAVIOURAL_MULT.get(f.name, f) for f in b["files"]]
-    if files == list(b["files"]):
-        raise ValueError(f"{b['id']} instantiates no AxBench array multiplier")
-    return dict(b, id=f"{b['id']}_bhv", name=f"{b['name']} (behavioural *)", files=files, group="phase4")
-
-
-def _phase4_suite(axbench: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Phase 4: behavioural-multiplier variants (DSP inference becomes possible) and four larger designs."""
-    by_id = {b["id"]: b for b in axbench}
-    ann = _annotations_module()
-    suite = [_behavioural_variant(by_id[i]) for i in ann.BEHAVIOURAL_VARIANTS]
-    new = [
-        ("conv2d_3x3", "CNN Conv Layer 3x3x3", "Deep Learning", "conv2d", "conv2d_3x3", "act_out"),
-        ("fft64_psd", "FFT-64 Power Spectrum", "Signal Processing", "fft64", "fft64_psd", "out_pow"),
-        ("image_pipeline", "Image Edge Pipeline", "Computer Vision", "image_pipeline", "image_pipeline", "edge_out"),
-        ("iir_biquad", "IIR Biquad Low-Pass", "DSP Filtering", "iir", "iir_biquad", "y_out"),
-    ]
-    for bid, name, domain, d, top, wire in new:
-        suite.append({
-            "id": bid,
-            "name": name,
-            "domain": domain,
-            "top": top,
-            "files": [BENCH_DIR / d / f"{top}.v"],
-            "relax_wire": wire,
-            "precise_signals": ["clk", "rst", "in_valid"],
-            "bound": 0.0,                       # replaced by the wce<= constraint of annotations.py
-            "metric": "WCE",
-            "plugin_dirs": [BENCH_DIR / d],
-            "group": "phase4",
-        })
-    return suite
-
 
 
 EXCLUDED: Dict[str, str] = {
     "sobel_npu": "out of memory on the 15 GB evaluation machine (Yosys synthesis ~6.7 GB, iverilog miter >9 GB "
-                 "for the 42k-LUT patched design); revisited in Phase 3/4",
+                 "for the 42k-LUT patched design)",
 }
 
 RTL_PATCHES: Dict[str, List[Tuple[str, str, str]]] = {
@@ -330,7 +274,6 @@ RTL_PATCHES: Dict[str, List[Tuple[str, str, str]]] = {
         ("perceptron_fixed.v", "mul_tmp[bitwidth*i+bitwidth-1 -: bitwidth],over[i]);", "mul_tmp[bitwidth*i+bitwidth-1 -: bitwidth],over[i], clk, 1'b0);"),
     ],
 }
-RTL_PATCHES["sobel_npu_bhv"] = RTL_PATCHES["sobel_npu"]     # same perceptron_fixed.v
 
 
 def _annotations_module() -> Any:
@@ -345,18 +288,10 @@ def _annotations() -> Dict[str, Dict[str, Any]]:
     return _annotations_module().ANNOTATIONS
 
 
-def _koios_module() -> Any:
-    spec = importlib.util.spec_from_file_location("koios_specs", BENCH_DIR / "koios" / "specs.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
 def define_benchmark_suite() -> List[Dict[str, Any]]:
-    """Every suite design (AxBench and Phase 4) with its quality attributes applied."""
-    koios = _koios_module()
-    suite = _raw_benchmark_suite() + koios.suite()
-    ann = dict(_annotations(), **koios.ANNOTATIONS)
+    """Every AxBench design with its quality attributes applied."""
+    suite = _axbench_suite()
+    ann = _annotations()
     for b in suite:
         b["quality_attrs"] = ann[b["id"]]
         b["bound"] = QualitySpec.parse(ann[b["id"]]["quality"], b["relax_wire"]).wce_bound
@@ -671,12 +606,11 @@ def run_suite(suite: List[Dict[str, Any]], out_dir: Path, jobs: int, inner_jobs:
     return failed
 
 
-def select_suite(benchmarks: Optional[List[str]], group: str) -> List[Dict[str, Any]]:
-    """Designs of one run: the -b ids (or tops) if given, else the group without the EXCLUDED designs."""
+def select_suite(benchmarks: Optional[List[str]]) -> List[Dict[str, Any]]:
+    """Designs of one run: the -b ids (or tops) if given, else every design except the EXCLUDED ones."""
     suite = define_benchmark_suite()
     if benchmarks:
         return [b for b in suite if b["id"] in benchmarks or b["top"] in benchmarks]
-    suite = [b for b in suite if b["group"] == group] if group != "all" else [b for b in suite if b["group"] != "koios"]
     for b in suite:
         if b["id"] in EXCLUDED:
             logger.warning("Skipping %s: %s (run it with -b %s)", b["id"], EXCLUDED[b["id"]], b["id"])
@@ -687,8 +621,6 @@ def main():
     global BUILD_DIR, CONE_VARIANTS
     parser = argparse.ArgumentParser(description="Benchmark-suite evaluation of AxFPGA on Zybo Z7-10 (Yosys only)")
     parser.add_argument("--benchmark", "-b", action="append", default=None, help="Benchmark id (repeatable); default all")
-    parser.add_argument("--group", choices=("all", *GROUPS), default="all",
-                        help="Designs run when no -b is given: the AxBench designs, the Phase-4 designs, or all (default)")
     parser.add_argument("--out-dir", "-o", default=str(REPORTS_DIR), help="Directory for results.json/csv and report.md")
     parser.add_argument("--build-dir", default=str(BUILD_DIR), help="Working directory for per-benchmark artifacts")
     parser.add_argument("--cone-variants", default=",".join(CONE_VARIANTS),
@@ -722,7 +654,7 @@ def main():
             merged = merge_results(run_build, run_out)
             logger.info("Merged %d result(s) from %s into %s", len(merged), run_build, run_out)
         return
-    suite = select_suite(args.benchmark, args.group)
+    suite = select_suite(args.benchmark)
     if not suite:
         logger.error("No benchmark matches %s", args.benchmark)
         sys.exit(2)

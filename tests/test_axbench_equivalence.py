@@ -144,7 +144,7 @@ def test_annotations_cover_every_suite_id():
         import run_suite as suite
     finally:
         sys.path.pop(0)
-    assert {b["id"] for b in suite.define_benchmark_suite() if b["group"] != "koios"} == set(ANN)
+    assert {b["id"] for b in suite.define_benchmark_suite()} == set(ANN)
 
 
 @pytest.mark.parametrize("bid", ["multiplier_16b", "multiplier_32b", "brent_kung_16b"])

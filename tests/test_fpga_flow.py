@@ -5,7 +5,7 @@ import pytest
 from axfpga.flow import AxcFlow
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-MAC_VLOG = REPO_ROOT / "benchmarks" / "mac" / "mac.v"
+MAC_VLOG = REPO_ROOT / "tests" / "data" / "mac.v"
 
 
 def test_fpga_end_to_end_flow_mac(tmp_path: Path):

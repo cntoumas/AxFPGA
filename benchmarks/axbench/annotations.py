@@ -1,4 +1,4 @@
-"""Quality attributes of the suite designs (one dict per suite id; plain data, no imports)."""
+"""Quality attributes of the AxBench designs (one dict per suite id; plain data, no imports)."""
 
 ANNOTATIONS = {
     "brent_kung_16b": {"format": "u", "quality": "wce<=15; med<=7.5; mred<=1%; app>=30", "plugin": "arith.py", "seed": 2026},
@@ -15,18 +15,3 @@ ANNOTATIONS = {
     "neural_network": {"format": "sm16q9", "quality": "wce<=26; med<=13; mred<=1%; app>=99", "plugin": "neural_network.py", "seed": 2026},
     "sobel_npu": {"format": "sm16q9", "quality": "wce<=26; med<=13; mred<=1%; app>=30", "plugin": "sobel_npu.py", "seed": 2026},
 }
-
-BEHAVIOURAL_VARIANTS = ("multiplier_16b", "multiplier_32b", "neural_network", "kinematics_fwd", "kinematics_inv",
-                        "sobel_npu")
-for _id in BEHAVIOURAL_VARIANTS:
-    ANNOTATIONS[_id + "_bhv"] = dict(ANNOTATIONS[_id])
-
-ANNOTATIONS.update({
-    "conv2d_3x3": {"format": "u8", "quality": "wce<=8; med<=2; app>=35", "plugin": "conv2d_plugin.py", "seed": 2026},
-    "fft64_psd": {"format": "u32", "quality": "wce<=16384; med<=2048; app>=40", "plugin": "fft64_plugin.py",
-                  "seed": 2026, "horizon": 128},
-    "image_pipeline": {"format": "u8", "quality": "wce<=16; med<=4; app>=30", "plugin": "image_pipeline_plugin.py",
-                       "seed": 2026},
-    "iir_biquad": {"format": "s16", "quality": "wce<=32; med<=8; app>=40", "plugin": "iir_plugin.py", "seed": 2026,
-                   "horizon": 64},
-})

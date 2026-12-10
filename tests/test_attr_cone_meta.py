@@ -84,3 +84,18 @@ def test_cone_output_names_the_port_that_carries_the_relaxed_wire(tmp_path):
     sig = meta["relaxed_signals"][0]
     ports = [p["name"] for p in meta["cones"][0]["submodule_outputs"]]
     assert sig["cone_output"] in ports
+
+
+def test_decode_attr_keeps_numbers_whose_bytes_are_printable(tmp_path):
+    """axc_bound=32 (' ') and 16384 ('@') are numbers; strings stay strings."""
+    from pyosys import libyosys as ys
+
+    from axfpga.cone_extractor import decode_attr
+    f = tmp_path / "t.v"
+    f.write_text('module t((* axc_bound=32, axc_h=16384, axc_q=3, axc_f="u32", axc_p="1" *) output [3:0] y);\n'
+                 "assign y = 0; endmodule\n")
+    d = ys.Design()
+    ys.run_pass(f"read_verilog {f}", d)
+    w = next(iter(d.top_module().wires_.values()))
+    got = {k.str().lstrip("\\"): decode_attr(v) for k, v in w.attributes.items() if k.str().startswith("\\axc_")}
+    assert got == {"axc_bound": 32, "axc_h": 16384, "axc_q": 3, "axc_f": "u32", "axc_p": "1"}
