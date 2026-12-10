@@ -199,6 +199,8 @@ def test_exhaustive_when_space_fits_budget(tmp_path):
 
 @pytest.mark.parametrize("algo", ["NSGA2", "PMOTS", "OriginalTS", "EliteSingleGA", "OriginalSA", "random", "greedy"])
 def test_search_finds_feasible_optimum_and_is_seeded(tmp_path, algo):
+    if algo.startswith(("Original", "Elite")):
+        pytest.importorskip("mealpy")         # optional: the single-objective baselines
     t = _JsonTech(SITES)
     s1 = Exploration(t, _FakeEval(), tmp_path / "a", algorithm=algo, budget_fe=60, jobs=1, seed=3, sweep=False).run()
     s2 = Exploration(t, _FakeEval(), tmp_path / "b", algorithm=algo, budget_fe=60, jobs=1, seed=3, sweep=False).run()
