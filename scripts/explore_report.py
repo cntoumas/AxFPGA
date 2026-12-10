@@ -18,9 +18,9 @@ from final_report import APPROX, BAD, EXACT, GOOD, GRID, INK, INK2, WARN, f, md_
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
-TECH_COLORS = {"trunc": "#1f6feb", "loa": "#2a9d6f", "nibble": "#8250df", "ppg": "#d9962b", "pyals_lut": "#c8453b",
+TECH_COLORS = {"trunc": "#1f6feb", "loa": "#2a9d6f", "nibble": "#8250df", "ppg": "#d9962b",
                "loa_cone": "#5fb98f", "ppg_cone": "#e8b45a", "compressors": "#6e7781", "nibble_cone": "#a98be0",
-               "pyals_prune": "#e0776e", "out_prune": "#57606a", "pyals_catalog": "#f0a39b", "ppg_design": "#b07405",
+               "out_prune": "#57606a", "ppg_design": "#b07405",
                "trunc_reg": "#0a3069"}
 PRIMS = [("LUT1", "LUT1"), ("LUT2", "LUT2"), ("LUT3", "LUT3"), ("LUT4", "LUT4"), ("LUT5", "LUT5"), ("LUT6", "LUT6"),
          ("FD", "FF (FD*)"), ("CARRY4", "CARRY4"), ("DSP48E1", "DSP48E1"), ("MUXF7", "MUXF7"), ("MUXF8", "MUXF8"),

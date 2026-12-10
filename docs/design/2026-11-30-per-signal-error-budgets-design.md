@@ -151,6 +151,6 @@ measuring another output, so savings in the unmeasured Cones are unchecked.
 - Signal ordering and naming in reports, the metadata field names, and how exposure is cached.
 - How per-instance measured points are named.
 - How the caps scale with merged components.
-- The single-output assumptions in the pyALS catalog, `out_prune`, LutNet, the joint `out` sites and
+- The single-output assumptions in `out_prune`, the joint `out` sites and
   `write_exact_cone`.
 - Whether a registered measured wire is read at Q or at D.

@@ -31,7 +31,7 @@ logging.basicConfig(
     format="[%(asctime)s] [%(levelname)s] %(name)s: %(message)s",
     handlers=[logging.StreamHandler(sys.stdout)],
 )
-logger = logging.getLogger("pyals_yosys_suite")
+logger = logging.getLogger("axfpga.suite")
 
 AXBENCH_ROOT = axbench_root() / "circuits"          # AXFPGA_AXBENCH_ROOT overrides (see axfpga/config.py)
 AXFPGA_ROOT = Path(__file__).resolve().parent.parent
@@ -43,7 +43,7 @@ BEHAVIOURAL_MULT = {
     "Multiplier_31_0_3000.v": BENCH_DIR / "behavioural" / "Multiplier_31_0_3000_bhv.v",
 }
 GROUPS = ("axbench", "phase4", "koios")      # "all" means axbench + phase4; koios runs only when asked
-BUILD_DIR = AXFPGA_ROOT / "build" / "pyals_yosys_run"
+BUILD_DIR = AXFPGA_ROOT / "build" / "suite_run"
 REPORTS_DIR = AXFPGA_ROOT / "reports"
 INNER_JOBS = 3                 # concurrent candidate evaluations inside one benchmark (--inner-jobs)
 

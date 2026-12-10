@@ -56,7 +56,7 @@ def main() -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("-b", "--benchmark", action="append", required=True)
     a = ap.parse_args()
-    import run_pyals_yosys_suite as suite
+    import run_suite as suite
     benches = {b["id"]: b for b in suite.define_benchmark_suite()}
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)

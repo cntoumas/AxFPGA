@@ -196,7 +196,7 @@ def main() -> None:
     rows = [json.loads(ln) for ln in part_file.read_text().splitlines() if ln.strip()] if part_file.exists() else []
     if not a.report_only:
         try:
-            import run_pyals_yosys_suite as suite
+            import run_suite as suite
             benches = {b["id"]: b for b in suite.define_benchmark_suite()}
         except Exception as exc:                       # clock / reset fall back to the name guess
             print("suite definitions unavailable:", exc)

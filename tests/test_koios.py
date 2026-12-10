@@ -179,7 +179,7 @@ def test_context_max_s_env(monkeypatch):
 # ---------------------------------------------------------------- suite registration
 def test_koios_group_kept_out_of_all():
     sys.path.insert(0, str(ROOT / "scripts"))
-    import run_pyals_yosys_suite as suite
+    import run_suite as suite
     koios = suite.select_suite(None, "koios")
     assert {b["id"] for b in koios} == {"koios_tpu_small_os", "koios_conv_layer", "koios_lstm"}
     assert not any(b["group"] == "koios" for b in suite.select_suite(None, "all"))

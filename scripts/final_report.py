@@ -250,7 +250,7 @@ def build(run: Path, out: Path) -> None:
     md += ["# AxFPGA: results of the full suite", "",
            f"Target: Zybo Z7-10 (xc7z010clg400-1; the 89-multiplier designs on xc7z020). Synthesis: Yosys `synth_xilinx -family xc7` with DSP48 inference on. "
            f"Cost unit: logic cells (LC = LUT + 2 x CARRY4). Power: activity-based Yosys estimate over 256 cycles, indicative only (Vivado runs decide). "
-           f"Approximation: pyALS candidates, operand/output truncation with correction, stacking, and relaxation behind internal registers.", "",
+           f"Approximation: per-site operators (truncation, LOA, carry cuts, partial-product pruning), output-bit pruning, stacking, and relaxation behind internal registers.", "",
            "## Headline", "",
            md_table(["Measure", "Value"], [
                ["Designs evaluated", str(summary["designs"])],

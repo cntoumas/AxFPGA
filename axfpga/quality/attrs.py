@@ -24,7 +24,7 @@ RESERVED_ATTRS = {"axc_max_sites": "max_sites", "axc_ops": "ops",
 # Attributes that live on input ports.
 PORT_ATTRS = frozenset({"axc_clock", "axc_reset"})
 
-KNOWN_OPS = ("trunc", "loa", "ppg", "pyals", "lut6")
+KNOWN_OPS = ("trunc", "loa", "ppg", "lut6")
 MIN_SAMPLES = 64
 
 

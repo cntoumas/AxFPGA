@@ -520,7 +520,7 @@ def main() -> None:
     out = Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     from axfpga.pipeline import _top_ports, _with_meta_ports
-    import run_pyals_yosys_suite as suite
+    import run_suite as suite
     benches = {b["id"]: b for b in suite.define_benchmark_suite()}
     results = {r["id"]: r for r in json.loads(Path(a.run_results).read_text())}
     ids = [d for d in (a.designs.split(",") if a.designs else sorted(results)) if d]

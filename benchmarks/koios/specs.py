@@ -64,7 +64,7 @@ ANNOTATIONS = {
 
 
 def suite():
-    """Suite entries in the format of scripts/run_pyals_yosys_suite.py."""
+    """Suite entries in the format of scripts/run_suite.py."""
     out = []
     for s in SPECS:
         b = {k: v for k, v in s.items() if k != "file"}

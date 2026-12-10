@@ -12,7 +12,7 @@ Domain terms used across AxFPGA. Code names follow these terms.
 
 **Site**: one place in the Cone where an approximation can be applied: an adder, a multiplier, a named wire or the output bus. Listed by `axfpga/explore/ops.py`.
 
-**Technique**: one kind of approximation. Per Site: truncation with a correction constant, lower-part OR adder, carry cut at 4-bit segments, partial-product pruning. Per LUT: approximate rewrite from the pyALS catalog. Whole-Cone: catalog rewrite, LUT pruning, output-bit pruning. Design level: partial-product pruning of array multipliers, truncation behind registers.
+**Technique**: one kind of approximation. Per Site: truncation with a correction constant, lower-part OR adder, carry cut at 4-bit segments, partial-product pruning. Whole-Cone: output-bit pruning. Design level: partial-product pruning of array multipliers, truncation behind registers.
 
 **Genome**: one point of the search space. For each Site: the Technique applied (or none), its depth and its correction constant.
 

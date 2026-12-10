@@ -84,9 +84,7 @@ class RunConfig:
     budget_s: float = 1800.0                  # seconds of the joint search
     population: int = 40
     islands: int = 1                          # NSGA-II populations searched side by side, exchanging front points
-    lut_budget_fe: int = 200                  # evaluations of the LUT refinement, shared by the refined points
     design_budget_fe: int = 300               # evaluations of each whole-design search (capped by budget_fe)
-    lut_points: int = 8                       # front points that are refined
     seed: int = 1
     techniques: Optional[Tuple[str, ...]] = None   # None: every technique
     through_registers: bool = False           # also approximate arithmetic behind internal registers
@@ -124,7 +122,6 @@ class RunConfig:
                                 ("budget_fe", "AXFPGA_BUDGET_FE", int), ("budget_s", "AXFPGA_BUDGET_S", float),
                                 ("seed", "AXFPGA_SEED", int), ("jobs", "AXFPGA_JOBS", int),
                                 ("population", "AXFPGA_POPULATION", int), ("islands", "AXFPGA_ISLANDS", int),
-                                ("lut_budget_fe", "AXFPGA_LUT_BUDGET_FE", int), ("lut_points", "AXFPGA_LUT_POINTS", int),
                                 ("design_budget_fe", "AXFPGA_DESIGN_BUDGET_FE", int),
                                 ("tries", "AXFPGA_TRIES", int), ("front_points", "AXFPGA_FRONT_POINTS", int),
                                 ("depth_slack", "AXFPGA_DEPTH_SLACK", int),

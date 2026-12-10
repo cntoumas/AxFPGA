@@ -1,4 +1,4 @@
-"""Search spaces: the joint per-site genome, per-LUT rewrites, whole-Cone candidates, design-level techniques."""
+"""Search spaces: the joint per-site genome, whole-Cone candidates, design-level techniques."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from axfpga.explore import lutnet
 from axfpga.explore.gates import CUT
 
 COMP_SET = ("zero", "mid")
@@ -215,37 +214,6 @@ class JointTechnique(Technique):
         rp.unlink(missing_ok=True)
         return {n: Path(p) for n, p in res["written"].items()}
 
-
-class LutTechnique(Technique):
-    """Per-LUT approximate rewrites (pyALS catalog) on the cone's 4-LUT mapping."""
-
-    name = "pyals_lut"
-    description = "per-LUT approximate rewrite (pyALS catalog: distance 1/2, input dropping, constant 0)"
-
-    def __init__(self, net: lutnet.LutNet, catalog: Any):
-        super().__init__()
-        self.net, self.catalog = net, catalog
-        self.sites = net.sites
-        self._lock = threading.Lock()
-        for s in net.sites:
-            self.genes.append({"site": s["id"], "op": "lut", "max_k": s["max_k"], "comp": False, "kind": "lut",
-                               "significance": s["significance"]})
-
-    def materialize(self, genomes: Dict[str, Dict[str, Any]], out_dir: Path) -> Dict[str, Path]:
-        out_dir.mkdir(parents=True, exist_ok=True)
-        out = {}
-        for name, g in genomes.items():
-            genes = {int(sid.split("@")[1]): int(v["k"]) for sid, v in g.items() if int(v.get("k", 0)) > 0}
-            with self._lock:                       # the catalog cache is a sqlite connection
-                text, _ = self.net.apply(genes, self.catalog)
-            p = out_dir / f"{name}.v"
-            p.write_text(text)
-            out[name] = p
-        return out
-
-    def describe(self, genome: Dict[str, Any]) -> str:
-        parts = [f"{sid}:{lutnet.GENE_NAMES[int(v['k'])]}" for sid, v in sorted(genome.items()) if int(v.get("k", 0)) > 0]
-        return ", ".join(parts) if parts else "exact"
 
 
 class CatalogTechnique(Technique):

@@ -141,7 +141,7 @@ def test_heldout_images_exist_for_image_plugins():
 def test_annotations_cover_every_suite_id():
     sys.path.insert(0, str(ROOT / "scripts"))
     try:
-        import run_pyals_yosys_suite as suite
+        import run_suite as suite
     finally:
         sys.path.pop(0)
     assert {b["id"] for b in suite.define_benchmark_suite() if b["group"] != "koios"} == set(ANN)

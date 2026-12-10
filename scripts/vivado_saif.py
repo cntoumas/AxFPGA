@@ -133,7 +133,7 @@ def main():
     a = ap.parse_args()
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     from axfpga.pipeline import _top_ports, _with_meta_ports
-    import run_pyals_yosys_suite as suite
+    import run_suite as suite
     benches = {b["id"]: b for b in suite.define_benchmark_suite()}
     results = {r["id"]: r for r in json.loads(Path(a.run_results).read_text())}
     jobs = []

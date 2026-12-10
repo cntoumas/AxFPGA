@@ -45,7 +45,7 @@
   "attempts": [
    {
     "app_value": 102.98048340694898,
-    "candidate": "pyALS_loa_1b",
+    "candidate": "loa_1b",
     "cone_baseline_lcs": 36,
     "cone_lcs": 24,
     "err_ok": true,
@@ -64,7 +64,7 @@
   "bound": 15.0,
   "device": "xc7z010clg400-1",
   "domain": "Prefix Adder Arithmetic",
-  "engine": "pyALS Candidate Tournament",
+  "engine": "Candidate Tournament",
   "errors": {
    "domain": "application stream, relaxed output in its number format (LSB units)",
    "er": 0.2513,
@@ -114,7 +114,7 @@
    "mred_pct": 1.0,
    "wce": 15.0
   },
-  "method": "pyALS_loa_1b [raw]",
+  "method": "loa_1b [raw]",
   "metric": "WCE",
   "name": "Brent-Kung 16b",
   "power_model": {
@@ -189,7 +189,7 @@
   "attempts": [
    {
     "app_value": 166.3140291042075,
-    "candidate": "pyALS_loa_6b",
+    "candidate": "loa_6b",
     "cone_baseline_lcs": 90,
     "cone_lcs": 46,
     "err_ok": true,
@@ -208,7 +208,7 @@
   "bound": 255.0,
   "device": "xc7z010clg400-1",
   "domain": "Prefix Adder Arithmetic",
-  "engine": "pyALS Candidate Tournament",
+  "engine": "Candidate Tournament",
   "errors": {
    "domain": "application stream, relaxed output in its number format (LSB units)",
    "er": 0.816,
@@ -258,7 +258,7 @@
    "mred_pct": 1.0,
    "wce": 255.0
   },
-  "method": "pyALS_loa_6b [raw]",
+  "method": "loa_6b [raw]",
   "metric": "WCE",
   "name": "Brent-Kung 32b",
   "power_model": {
@@ -333,7 +333,7 @@
   "attempts": [
    {
     "app_value": 102.98048340694898,
-    "candidate": "pyALS_loa_1b",
+    "candidate": "loa_1b",
     "cone_baseline_lcs": 68,
     "cone_lcs": 24,
     "err_ok": true,
@@ -352,7 +352,7 @@
   "bound": 15.0,
   "device": "xc7z010clg400-1",
   "domain": "Fast Adder Arithmetic",
-  "engine": "pyALS Candidate Tournament",
+  "engine": "Candidate Tournament",
   "errors": {
    "domain": "application stream, relaxed output in its number format (LSB units)",
    "er": 0.2513,
@@ -396,7 +396,7 @@
    "mred_pct": 1.0,
    "wce": 15.0
   },
-  "method": "pyALS_loa_1b [raw]",
+  "method": "loa_1b [raw]",
   "metric": "WCE",
   "name": "Kogge-Stone 16b",
   "power_model": {
@@ -471,7 +471,7 @@
   "attempts": [
    {
     "app_value": 166.3140291042075,
-    "candidate": "pyALS_loa_6b",
+    "candidate": "loa_6b",
     "cone_baseline_lcs": 174,
     "cone_lcs": 46,
     "err_ok": true,
@@ -490,7 +490,7 @@
   "bound": 255.0,
   "device": "xc7z010clg400-1",
   "domain": "Fast Adder Arithmetic",
-  "engine": "pyALS Candidate Tournament",
+  "engine": "Candidate Tournament",
   "errors": {
    "domain": "application stream, relaxed output in its number format (LSB units)",
    "er": 0.816,
@@ -534,7 +534,7 @@
    "mred_pct": 1.0,
    "wce": 255.0
   },
-  "method": "pyALS_loa_6b [raw]",
+  "method": "loa_6b [raw]",
   "metric": "WCE",
   "name": "Kogge-Stone 32b",
   "power_model": {
@@ -691,7 +691,7 @@
   "bound": 65536.0,
   "device": "xc7z010clg400-1",
   "domain": "Multiplier Arithmetic",
-  "engine": "pyALS Candidate Tournament",
+  "engine": "Candidate Tournament",
   "errors": {
    "domain": "application stream, relaxed output in its number format (LSB units)",
    "er": 0.9977,
@@ -912,7 +912,7 @@
   "bound": 4294967296.0,
   "device": "xc7z010clg400-1",
   "domain": "Multiplier Arithmetic",
-  "engine": "pyALS Candidate Tournament",
+  "engine": "Candidate Tournament",
   "errors": {
    "domain": "application stream, relaxed output in its number format (LSB units)",
    "er": 1.0,
@@ -1042,7 +1042,7 @@
   "attempts": [
    {
     "app_value": 42.224097437077006,
-    "candidate": "pyALS_prune_lut_2",
+    "candidate": "prune_lut_2",
     "cone_baseline_lcs": 37,
     "cone_lcs": 29,
     "err_ok": true,
@@ -1061,7 +1061,7 @@
   "bound": 3.0,
   "device": "xc7z010clg400-1",
   "domain": "DSP Filtering",
-  "engine": "pyALS Candidate Tournament",
+  "engine": "Candidate Tournament",
   "errors": {
    "domain": "application stream, relaxed output in its number format (LSB units)",
    "er": 0.2465,
@@ -1117,7 +1117,7 @@
    "mred_pct": 1.0,
    "wce": 3.0
   },
-  "method": "pyALS_prune_lut_2 [raw]",
+  "method": "prune_lut_2 [raw]",
   "metric": "WCE",
   "name": "FIR Filter",
   "power_model": {
@@ -1191,7 +1191,7 @@
   "attempts": [
    {
     "app_value": 35.60409411502844,
-    "candidate": "pyALS_out_prune_3b",
+    "candidate": "out_prune_3b",
     "cone_baseline_lcs": 41,
     "cone_lcs": 33,
     "err_ok": true,
@@ -1210,7 +1210,7 @@
   "bound": 16.0,
   "device": "xc7z010clg400-1",
   "domain": "Computer Vision",
-  "engine": "pyALS Candidate Tournament",
+  "engine": "Candidate Tournament",
   "errors": {
    "domain": "application stream, relaxed output in its number format (LSB units)",
    "er": 0.7804,
@@ -1260,7 +1260,7 @@
    "mred_pct": null,
    "wce": 16.0
   },
-  "method": "pyALS_out_prune_3b [raw]",
+  "method": "out_prune_3b [raw]",
   "metric": "WCE",
   "name": "Sobel Filter",
   "power_model": {
@@ -1437,7 +1437,7 @@
   "bound": 1638.0,
   "device": "xc7z010clg400-1",
   "domain": "Robotics Control",
-  "engine": "pyALS Candidate Tournament",
+  "engine": "Candidate Tournament",
   "errors": {
    "domain": "application stream, relaxed output in its number format (LSB units)",
    "er": 0.9975,
@@ -1682,7 +1682,7 @@
   "bound": 1638.0,
   "device": "xc7z010clg400-1",
   "domain": "Robotics Control",
-  "engine": "pyALS Candidate Tournament",
+  "engine": "Candidate Tournament",
   "errors": {
    "domain": "application stream, relaxed output in its number format (LSB units)",
    "er": 0.0968,
@@ -1818,7 +1818,7 @@
   "attempts": [
    {
     "app_value": 26.422119140625,
-    "candidate": "pyALS_cum_prune_2",
+    "candidate": "cum_prune_2",
     "cone_baseline_lcs": 22,
     "cone_lcs": 10,
     "err_ok": false,
@@ -1834,7 +1834,7 @@
    },
    {
     "app_value": 26.422119140625,
-    "candidate": "pyALS_cum_prune_2",
+    "candidate": "cum_prune_2",
     "cone_baseline_lcs": 22,
     "cone_lcs": 10,
     "err_ok": false,
@@ -1850,7 +1850,7 @@
    },
    {
     "app_value": 26.422119140625,
-    "candidate": "pyALS_out_prune_2b",
+    "candidate": "out_prune_2b",
     "cone_baseline_lcs": 22,
     "cone_lcs": 10,
     "err_ok": false,
@@ -1866,7 +1866,7 @@
    },
    {
     "app_value": 26.422119140625,
-    "candidate": "pyALS_out_prune_2b",
+    "candidate": "out_prune_2b",
     "cone_baseline_lcs": 22,
     "cone_lcs": 10,
     "err_ok": false,
@@ -1882,7 +1882,7 @@
    },
    {
     "app_value": 9.014892578125,
-    "candidate": "pyALS_prune_lut_1",
+    "candidate": "prune_lut_1",
     "cone_baseline_lcs": 22,
     "cone_lcs": 11,
     "err_ok": false,
@@ -1898,7 +1898,7 @@
    },
    {
     "app_value": 9.014892578125,
-    "candidate": "pyALS_prune_lut_1",
+    "candidate": "prune_lut_1",
     "cone_baseline_lcs": 22,
     "cone_lcs": 11,
     "err_ok": false,
@@ -1914,7 +1914,7 @@
    },
    {
     "app_value": 3.38134765625,
-    "candidate": "pyALS_loa_2b",
+    "candidate": "loa_2b",
     "cone_baseline_lcs": 22,
     "cone_lcs": 12,
     "err_ok": false,
@@ -1930,7 +1930,7 @@
    },
    {
     "app_value": 3.38134765625,
-    "candidate": "pyALS_loa_2b",
+    "candidate": "loa_2b",
     "cone_baseline_lcs": 22,
     "cone_lcs": 12,
     "err_ok": false,
@@ -1946,7 +1946,7 @@
    },
    {
     "app_value": 4.791259765625,
-    "candidate": "pyALS_cum_prune_1",
+    "candidate": "cum_prune_1",
     "cone_baseline_lcs": 22,
     "cone_lcs": 12,
     "err_ok": false,
@@ -1962,7 +1962,7 @@
    },
    {
     "app_value": 4.791259765625,
-    "candidate": "pyALS_cum_prune_1",
+    "candidate": "cum_prune_1",
     "cone_baseline_lcs": 22,
     "cone_lcs": 12,
     "err_ok": false,
@@ -1978,7 +1978,7 @@
    },
    {
     "app_value": 4.791259765625,
-    "candidate": "pyALS_lsb_drop_1_dist2",
+    "candidate": "lsb_drop_1_dist2",
     "cone_baseline_lcs": 22,
     "cone_lcs": 12,
     "err_ok": false,
@@ -1994,7 +1994,7 @@
    },
    {
     "app_value": 4.791259765625,
-    "candidate": "pyALS_lsb_drop_1_dist2",
+    "candidate": "lsb_drop_1_dist2",
     "cone_baseline_lcs": 22,
     "cone_lcs": 12,
     "err_ok": false,
@@ -2010,7 +2010,7 @@
    },
    {
     "app_value": 4.791259765625,
-    "candidate": "pyALS_lsb_drop_2_dist2",
+    "candidate": "lsb_drop_2_dist2",
     "cone_baseline_lcs": 22,
     "cone_lcs": 12,
     "err_ok": false,
@@ -2026,7 +2026,7 @@
    },
    {
     "app_value": 4.791259765625,
-    "candidate": "pyALS_lsb_drop_2_dist2",
+    "candidate": "lsb_drop_2_dist2",
     "cone_baseline_lcs": 22,
     "cone_lcs": 12,
     "err_ok": false,
@@ -2042,7 +2042,7 @@
    },
    {
     "app_value": 4.791259765625,
-    "candidate": "pyALS_lsb_drop_3_dist2",
+    "candidate": "lsb_drop_3_dist2",
     "cone_baseline_lcs": 22,
     "cone_lcs": 12,
     "err_ok": false,
@@ -2058,7 +2058,7 @@
    },
    {
     "app_value": 4.791259765625,
-    "candidate": "pyALS_lsb_drop_3_dist2",
+    "candidate": "lsb_drop_3_dist2",
     "cone_baseline_lcs": 22,
     "cone_lcs": 12,
     "err_ok": false,
@@ -2076,7 +2076,7 @@
   "bound": 3.0,
   "device": "xc7z010clg400-1",
   "domain": "Machine Learning",
-  "engine": "pyALS Candidate Tournament",
+  "engine": "Candidate Tournament",
   "errors": {
    "domain": "application stream, relaxed output in its number format (LSB units)",
    "er": 0.0,
@@ -2290,7 +2290,7 @@
   "bound": 26.0,
   "device": "xc7z010clg400-1",
   "domain": "Deep Learning",
-  "engine": "pyALS Candidate Tournament",
+  "engine": "Candidate Tournament",
   "errors": {
    "domain": "application stream, relaxed output in its number format (LSB units)",
    "er": 0.1069,

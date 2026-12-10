@@ -44,7 +44,7 @@ kinds, applies fallback reach (b) and always merges Cones.
 
 - [ ] **Step 1:** At the current HEAD (`2e32f4a`), run brent_kung_16b with `AXFPGA_GOAL=lut_wce AXFPGA_PROVE=0
   AXFPGA_FRONT_POINTS=4 AXFPGA_BUDGET_FE=120 AXFPGA_SEED=1 AXFPGA_TECHNIQUES=trunc,loa,nibble,out_prune --jobs 1
-  --inner-jobs 1 --no-cache` via `scripts/run_pyals_yosys_suite.py -b brent_kung_16b`. Save `method`,
+  --inner-jobs 1 --no-cache` via `scripts/run_suite.py -b brent_kung_16b`. Save `method`,
   `approx.luts`, `approx.logic_cells`, `errors` and the `design_front` (luts, lcs, wce per point) to the JSON file.
 - [ ] **Step 2:** Write `test_brent_kung_16b_unchanged` (marked `@pytest.mark.slow`, skipped unless
   `AXFPGA_SLOW_TESTS=1`): reruns the same command into `tmp_path` and asserts equality with the JSON.

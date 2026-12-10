@@ -47,7 +47,7 @@ BHV = ["multiplier_16b_bhv", "multiplier_32b_bhv", "neural_network_bhv", "kinema
 def suite():
     sys.path.insert(0, str(ROOT / "scripts"))
     try:
-        import run_pyals_yosys_suite as s
+        import run_suite as s
     finally:
         sys.path.pop(0)
     return s

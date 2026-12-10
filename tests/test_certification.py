@@ -51,7 +51,7 @@ def test_legacy_result_without_field_is_derived():
 
 
 def test_export_headline_tables_only_certified(tmp_path):
-    spec = importlib.util.spec_from_file_location("suite", ROOT / "scripts" / "run_pyals_yosys_suite.py")
+    spec = importlib.util.spec_from_file_location("suite", ROOT / "scripts" / "run_suite.py")
     suite = importlib.util.module_from_spec(spec)
     import sys
     sys.path.insert(0, str(ROOT / "scripts"))

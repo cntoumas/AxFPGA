@@ -1,4 +1,4 @@
-"""Exploration of one Cone: joint search over its Sites, whole-Cone candidates, LUT refinement of front points."""
+"""Exploration of one Cone: joint search over its Sites and whole-Cone candidates."""
 
 from __future__ import annotations
 
@@ -11,17 +11,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from axfpga.config import RunConfig
-from axfpga.explore import lutnet
 from axfpga.explore.evaluate import WCE_GOALS
 from axfpga.explore.ops import MAX_WIRE_SITES
 from axfpga.explore.search import SLIM_KEYS, Exploration, front_hypervolume, front_of
-from axfpga.explore.techniques import CatalogTechnique, JointTechnique, LutTechnique, Technique
+from axfpga.explore.techniques import CatalogTechnique, JointTechnique, Technique
 
 logger = logging.getLogger("axfpga.explore")
 
 CATALOG_FAMILIES = {
-    "pyals_catalog": "pyALS catalog rewrite of every LUT (distance / input dropping)",
-    "pyals_prune": "LUT pruning to constant 0 (single and cumulative)",
     "out_prune": "output-bit pruning of the relaxed bus",
 }
 GOAL_ORDER = {"area": (0, 1, 2), "power": (1, 0, 2), "timing": (2, 0, 1)}      # objective indices, most important first
@@ -76,14 +73,13 @@ def joint_technique(ev: Any, work: Path, only: Optional[Sequence[str]] = None,
 
 def catalog_techniques(ev: Any, cone_v: Path, meta_json: Optional[Path], work: Path, bound: float,
                        only: Optional[Sequence[str]] = None) -> List[Technique]:
-    """Whole-Cone candidate families (pyALS catalog, LUT pruning, output pruning) with at least one candidate."""
+    """Whole-Cone candidate families (output pruning) with at least one candidate."""
     fams = [f for f in CATALOG_FAMILIES if only is None or f in only]
     if not fams:
         return []
     try:
-        from axfpga.pyals_bridge import PyAlsBridge
-        bridge = PyAlsBridge(cone_verilog_path=cone_v, meta_json_path=meta_json, work_dir=work / "catalog", cut_size=4)
-        cands = bridge.generate_catalog_candidates(bound=bound, exact_cone_path=ev.exact_v)
+        from axfpga.explore.out_prune import out_prune_candidates
+        cands = out_prune_candidates(cone_v, meta_json, work / "catalog", exact_cone_path=ev.exact_v)
     except Exception as exc:
         logger.warning("whole-cone catalog failed: %s", exc)
         return []
@@ -123,37 +119,10 @@ def explore(techs: Sequence[Technique], evaluators: Dict[str, Any], work: Path, 
     return out
 
 
-def refine_luts(points: Sequence[Dict[str, Any]], ev: Any, work: Path, cfg: RunConfig, primary: str) -> List[Dict[str, Any]]:
-    """Per-LUT approximate rewrites on top of front points; the rows of every refinement."""
-    if not points or cfg.lut_budget_fe <= 0:
-        return []
-    from axfpga.pyals_bridge import DEFAULT_CATALOG_PATH, FpgaCatalogCache
-    catalog = FpgaCatalogCache(str(DEFAULT_CATALOG_PATH))
-    per = max(1, cfg.lut_budget_fe // len(points))
-    rows: List[Dict[str, Any]] = []
-    for i, p in enumerate(points):
-        pdir = work / f"p{i}"
-        pdir.mkdir(parents=True, exist_ok=True)
-        try:
-            net = lutnet.LutNet(lutnet.map_luts(Path(p["path"]), ev.top, pdir / "lut_cone.v"), ev.rel)
-            if not net.sites:
-                continue
-            ex = Exploration(LutTechnique(net, catalog), ev, pdir, algorithm="greedy", budget_fe=per,
-                             budget_s=cfg.budget_s, seed=cfg.seed, jobs=cfg.jobs, primary=primary, sweep=False)
-            ex.t0 = time.time()
-            ex._greedy(start_fit=p["fitness"])
-        except Exception as exc:
-            logger.warning("LUT refinement of %s failed: %s", p.get("id"), exc)
-            continue
-        for r in ex.archive:
-            r.update(technique="joint+lut", parent=p.get("id"), describe=f"{p['describe']} | {r['describe']}")
-            rows.append(r)
-    return rows
-
 
 def explore_cone(ev: Any, cone_v: Path, meta_json: Optional[Path], work: Path, cfg: RunConfig, bound: float,
                  primary: str) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
-    """Summary of the Cone exploration and every evaluated row (joint search, whole-Cone candidates, LUT layer)."""
+    """Summary of the Cone exploration and every evaluated row (joint search, whole-Cone candidates)."""
     t0 = time.time()
     only = list(cfg.techniques) if cfg.techniques else None
     rows: List[Dict[str, Any]] = []
@@ -177,21 +146,9 @@ def explore_cone(ev: Any, cone_v: Path, meta_json: Optional[Path], work: Path, c
             add(tech.name, res[0].archive)
             parts.append({k: res[1][k] for k in ("technique", "description", "strategy", "evaluations", "best",
                                                  "feasible_points")})
-    lut_info = {"points": 0, "evaluations": 0, "on_front": 0}
-    if joint is not None and (only is None or "pyals_lut" in only):
-        front = front_of(rows)
-        corners = [min(front, key=lambda r: goal_key(r, g, primary)) for g in goal_order(cfg.goal)] if front else []
-        picks = list({r["id"]: r for r in corners + sorted(front, key=lambda r: goal_key(r, cfg.goal, primary))}.values())
-        picks = [r for r in picks if r["genome"]][:cfg.lut_points]
-        lut_rows = refine_luts(picks, ev, work / "lut", cfg, primary)
-        for j, r in enumerate(lut_rows):
-            r["id"] = f"lut:{j}"
-            rows.append(r)
-        lut_info.update(points=len(picks), evaluations=len(lut_rows))
     if not rows:
         return None, rows
     front = sorted(front_of(rows), key=lambda r: goal_key(r, cfg.goal, primary))
-    lut_info["on_front"] = sum(1 for r in front if r["technique"] == "joint+lut")
     feas = [r for r in rows if r.get("objectives") is not None]
     reference = list(getattr(ev, "base_objectives", (float(ev.base_cost), 0.0, 0.0)))
 
@@ -214,7 +171,7 @@ def explore_cone(ev: Any, cone_v: Path, meta_json: Optional[Path], work: Path, c
         objectives=objective_names(cfg.goal, primary),
         corners={g: slim(min(front, key=lambda r: goal_key(r, g, primary))) for g in goal_order(cfg.goal)} if front else {},
         ranked=[slim(r) for r in sorted(feas, key=lambda r: goal_key(r, cfg.goal, primary))[:8]],
-        whole_cone_candidates=parts, lut_refinement=lut_info, archive=str(arch),
+        whole_cone_candidates=parts, archive=str(arch),
         failed_evaluations=sum(1 for r in rows if r.get("errors") is None),
         power_estimate_failures=int(getattr(ev, "power_failures", 0)))
     return summary, rows

@@ -23,7 +23,7 @@ def main() -> None:
     a = ap.parse_args()
     from axfpga.pipeline import POWER_CYCLES, DesignSpec, _quality_evaluator, _top_ports, _with_meta_ports
     from axfpga.quality import power_cap
-    import run_pyals_yosys_suite as suite
+    import run_suite as suite
 
     benches = {b["id"]: b for b in suite.define_benchmark_suite()}
     results = {r["id"]: r for r in json.loads(Path(a.run_results).read_text())}

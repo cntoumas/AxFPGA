@@ -144,7 +144,7 @@ def run_design(args: Dict[str, Any]) -> Dict[str, Any]:
         summary["note"] = f"no cone ({meta.get('status')})"
         return summary
     extracted = d / "extracted_cone.v"
-    clean = d / "pyals_run" / "exact_cone_clean.v"
+    clean = d / "explore" / "main" / "cone" / "exact_cone_clean.v"
     cone = clean if clean.exists() else extracted
     mod = first_module(cone)
     out_wire = (meta.get("submodule_outputs") or [{}])[0].get("name")
