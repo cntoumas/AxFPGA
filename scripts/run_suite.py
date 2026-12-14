@@ -383,10 +383,12 @@ def export_results(results: List[Dict[str, Any]], out_dir: Path) -> None:
             row += [r["device"], r.get("dsp_inference", "")]
             w.writerow(row)
 
-    # Only certified results (every applicable proof PROVEN) feed the headline tables; the rest are listed below them.
+    # Certified results (every applicable proof PROVEN) feed the headline tables; the rest get the same tables
+    # in their own section below, so a run without proofs still reports its numbers.
     all_results = results
-    results = [r for r in all_results if result_tier(r) is Certification.CERTIFIED]
+    certified = [r for r in all_results if result_tier(r) is Certification.CERTIFIED]
     uncertified = [r for r in all_results if result_tier(r) is not Certification.CERTIFIED]
+    lim_txt = lambda v: "n/a" if v is None else format(v, "g")
     pm = all_results[0]["power_model"] if all_results else {}
     dsp_on = all(r.get("dsp_inference", True) for r in all_results)
     dsp_text = "DSP inference allowed" if dsp_on else "DSP inference off: `-nodsp`"
@@ -404,82 +406,91 @@ def export_results(results: List[Dict[str, Any]], out_dir: Path) -> None:
     excluded = [b for b in define_benchmark_suite() if b["id"] in EXCLUDED and b["id"] not in {r["id"] for r in all_results}]
     if excluded:
         md += ["Excluded from this run: " + "; ".join(f"**{b['name']}** ({EXCLUDED[b['id']]})" for b in excluded) + ".", ""]
-    md += [
-        "## 1. Utilization: baseline vs approximate",
-        "",
-        "| Benchmark | Champion | LUT | FF | DSP | BRAM | CARRY4 | LC | LC saved |",
-        "|:--|:--|--:|--:|--:|--:|--:|--:|--:|",
-    ]
-    for r in results:
-        e, a, s = r["exact"], r["approx"], r["savings_pct"]
-        cell = lambda k: f"{e[k]} → {a[k]}"
-        label = r["name"] + (" [xc7z020]" if r["device"] != FPGA_PART else "")
-        md.append(f"| **{label}** | `{r['method']}` | {cell('luts')} | {cell('ffs')} | {cell('dsps')} | {cell('brams')} | {cell('carry4')} | {cell('logic_cells')} | **{s['logic_cells']:.1f}%** |")
-    md += ["", "Device utilization % (baseline → approximate):", "",
-           "| Benchmark | LUT % | FF % | DSP % | BRAM % |", "|:--|--:|--:|--:|--:|"]
-    for r in results:
-        e, a = r["exact"], r["approx"]
-        md.append(f"| {r['name']} | {e['lut_util_pct']:.2f} → {a['lut_util_pct']:.2f} | {e['ff_util_pct']:.2f} → {a['ff_util_pct']:.2f} | "
-                  f"{e['dsp_util_pct']:.2f} → {a['dsp_util_pct']:.2f} | {e['bram_util_pct']:.2f} → {a['bram_util_pct']:.2f} |")
+    def tables(results: List[Dict[str, Any]], h: str) -> List[str]:
+        """Sections 1-4 and the held-out table for these results, headings at level h."""
+        md: List[str] = []
+        md += [
+            f"{h} 1. Utilization: baseline vs approximate",
+            "",
+            "| Benchmark | Champion | LUT | FF | DSP | BRAM | CARRY4 | LC | LC saved |",
+            "|:--|:--|--:|--:|--:|--:|--:|--:|--:|",
+        ]
+        for r in results:
+            e, a, s = r["exact"], r["approx"], r["savings_pct"]
+            cell = lambda k: f"{e[k]} → {a[k]}"
+            label = r["name"] + (" [xc7z020]" if r["device"] != FPGA_PART else "")
+            md.append(f"| **{label}** | `{r['method']}` | {cell('luts')} | {cell('ffs')} | {cell('dsps')} | {cell('brams')} | {cell('carry4')} | {cell('logic_cells')} | **{s['logic_cells']:.1f}%** |")
+        md += ["", "Device utilization % (baseline → approximate):", "",
+               "| Benchmark | LUT % | FF % | DSP % | BRAM % |", "|:--|--:|--:|--:|--:|"]
+        for r in results:
+            e, a = r["exact"], r["approx"]
+            md.append(f"| {r['name']} | {e['lut_util_pct']:.2f} → {a['lut_util_pct']:.2f} | {e['ff_util_pct']:.2f} → {a['ff_util_pct']:.2f} | "
+                      f"{e['dsp_util_pct']:.2f} → {a['dsp_util_pct']:.2f} | {e['bram_util_pct']:.2f} → {a['bram_util_pct']:.2f} |")
 
-    md += ["", f"## 2. Estimated dynamic power @ {pm.get('f_clk_mhz', F_CLK_MHZ):.0f} MHz", "",
-           "| Benchmark | Baseline (mW) | Approximate (mW) | Saved |", "|:--|--:|--:|--:|"]
-    for r in results:
-        md.append(f"| {r['name']} | {r['exact']['dynamic_power_mw']:.3f} | {r['approx']['dynamic_power_mw']:.3f} | {r['savings_pct']['dynamic_power_mw']:.1f}% |")
-    md += ["", "**Power model (estimate, not sign-off):** zero-delay iverilog simulation of each Yosys-mapped netlist with the "
-           f"benchmark's application stimulus ({pm.get('cycles', '?')} cycles max), toggle counts from VCD, "
-           "P = sum E_toggle x toggle rate x f_clk. Glitch power and static power are not modelled "
-           "(static power is a device constant, identical for baseline and approximate). Energy assumptions (pJ, VCCINT = 1.0 V): "
-           + ", ".join(f"{k} {v}" for k, v in pm.get("energy_pj", {}).items()) + "."]
+        md += ["", f"{h} 2. Estimated dynamic power @ {pm.get('f_clk_mhz', F_CLK_MHZ):.0f} MHz", "",
+               "| Benchmark | Baseline (mW) | Approximate (mW) | Saved |", "|:--|--:|--:|--:|"]
+        for r in results:
+            md.append(f"| {r['name']} | {r['exact']['dynamic_power_mw']:.3f} | {r['approx']['dynamic_power_mw']:.3f} | {r['savings_pct']['dynamic_power_mw']:.1f}% |")
+        md += ["", "**Power model (estimate, not sign-off):** zero-delay iverilog simulation of each Yosys-mapped netlist with the "
+               f"benchmark's application stimulus ({pm.get('cycles', '?')} cycles max), toggle counts from VCD, "
+               "P = sum E_toggle x toggle rate x f_clk. Glitch power and static power are not modelled "
+               "(static power is a device constant, identical for baseline and approximate). Energy assumptions (pJ, VCCINT = 1.0 V): "
+               + ", ".join(f"{k} {v}" for k, v in pm.get("energy_pj", {}).items()) + "."]
 
-    md += ["", "## 3. Error metrics and formal verification", "",
-           "Errors are measured on each benchmark's application stimulus, with the relaxed output decoded in its number format "
-           "(two's complement / sign-magnitude, LSB units). Limits are the axc_quality constraints of each design (benchmarks/axbench/annotations.py). "
-           "Every reported approximation satisfies all of them (typically WCE, MED, MRED and the application threshold), "
-           "intact control outputs, and no FALSIFIED formal proof. "
-           "The search proposes designs; the cheapest ones are synthesized and checked on the whole design, "
-           f"each reintegrated as {' then '.join(CONE_VARIANTS)}. If none passes, the exact design is reported.", "",
-           "| Benchmark | WCE (limit) | WCE % of full scale | WCE % of limit | MED (limit) | MRED % (limit) | ER | Formal control | Formal WCE |",
-           "|:--|--:|--:|--:|--:|--:|--:|:--|:--|"]
-    for r in results:
-        e, f, lim = r["errors"], r["formal"], r["limits"]
-        wp = e.get("wce_pct")
-        wl = 100.0 * e["wce"] / lim["wce"] if lim.get("wce") else None
-        md.append(f"| {r['name']} | {e['wce']:.0f} ({lim['wce']:g}) | {'n/a' if wp is None else format(wp, '.6g') + ' %'} | "
-                  f"{'n/a' if wl is None else format(wl, '.2f') + ' %'} | {e['med']:.3f} ({lim['med']:g}) | {e['mred_pct']:.4f} ({'n/a' if lim['mred_pct'] is None else format(lim['mred_pct'], 'g')}) | "
-                  f"{e['er']:.3f} | {f['control_equivalence']} | {f['wce_bound']} |")
+        md += ["", f"{h} 3. Error metrics and formal verification", "",
+               "Errors are measured on each benchmark's application stimulus, with the relaxed output decoded in its number format "
+               "(two's complement / sign-magnitude, LSB units). Limits are the axc_quality constraints of each design (benchmarks/axbench/annotations.py). "
+               "Every reported approximation satisfies all of them (typically WCE, MED, MRED and the application threshold), "
+               "intact control outputs, and no FALSIFIED formal proof. "
+               "The search proposes designs; the cheapest ones are synthesized and checked on the whole design, "
+               f"each reintegrated as {' then '.join(CONE_VARIANTS)}. If none passes, the exact design is reported.", "",
+               "| Benchmark | WCE (limit) | WCE % of full scale | WCE % of limit | MED (limit) | MRED % (limit) | ER | Formal control | Formal WCE |",
+               "|:--|--:|--:|--:|--:|--:|--:|:--|:--|"]
+        for r in results:
+            e, f, lim = r["errors"], r["formal"], r["limits"]
+            wp = e.get("wce_pct")
+            wl = 100.0 * e["wce"] / lim["wce"] if lim.get("wce") else None
+            md.append(f"| {r['name']} | {e['wce']:.0f} ({lim_txt(lim.get('wce'))}) | {'n/a' if wp is None else format(wp, '.6g') + ' %'} | "
+                      f"{'n/a' if wl is None else format(wl, '.2f') + ' %'} | {e['med']:.3f} ({lim_txt(lim.get('med'))}) | {e['mred_pct']:.4f} ({lim_txt(lim.get('mred_pct'))}) | "
+                      f"{e['er']:.3f} | {f['control_equivalence']} | {f['wce_bound']} |")
 
-    md += ["", "## 4. Application-specific metrics (exact vs approximate hardware)", "",
-           "| Benchmark | Metric | Value | Threshold | Status | Details |", "|:--|:--|--:|:--|:--|:--|"]
-    for r in results:
-        a = r["app"]
-        status = {True: "PASS", False: "FAIL", None: "n/a"}[a["pass"]]
-        extra = ", ".join(f"{k}={_fmt(v, 4)}" for k, v in a.get("extra", {}).items())
-        md.append(f"| {r['name']} | {a['name']} | {_fmt(a['value'], 3)} {a['unit']} | {a['threshold']} | {status} | {extra} |")
-    md += ["", "Stimulus per benchmark:", ""]
-    for r in results:
-        md.append(f"- **{r['name']}**: {r['app']['note']} ({r['app']['samples']} samples)")
+        md += ["", f"{h} 4. Application-specific metrics (exact vs approximate hardware)", "",
+               "| Benchmark | Metric | Value | Threshold | Status | Details |", "|:--|:--|--:|:--|:--|:--|"]
+        for r in results:
+            a = r["app"]
+            status = {True: "PASS", False: "FAIL", None: "n/a"}[a["pass"]]
+            extra = ", ".join(f"{k}={_fmt(v, 4)}" for k, v in a.get("extra", {}).items())
+            md.append(f"| {r['name']} | {a['name']} | {_fmt(a['value'], 3)} {a['unit']} | {a['threshold']} | {status} | {extra} |")
+        md += ["", "Stimulus per benchmark:", ""]
+        for r in results:
+            md.append(f"- **{r['name']}**: {r['app']['note']} ({r['app']['samples']} samples)")
 
-    md += ["", "### Held-out stream", "",
-           "Selection used the stimulus above only. The accepted design is re-evaluated once on an independent stream "
-           "(derived seed, other image, or second half of a stimulus file); reported, not enforced.", "",
-           "| Benchmark | WCE | MED | Application metric | Within limits | Stimulus |", "|:--|--:|--:|:--|:--|:--|"]
-    for r in results:
-        h = r.get("heldout")
-        if not h:
-            md.append(f"| {r['name']} | n/a | n/a | n/a | n/a | {r.get('heldout_reason') or ''} |")
-            continue
-        a = h["app"]
-        md.append(f"| {r['name']} | {h['errors']['wce']:.0f} | {h['errors']['med']:.3f} | {a['name']} {_fmt(a['value'], 3)} {a['unit']} | "
-                  f"{'yes' if h['within_limits'] else 'NO'} | {h['note']} |")
+        md += ["", f"{h}# Held-out stream", "",
+               "Selection used the stimulus above only. The accepted design is re-evaluated once on an independent stream "
+               "(derived seed, other image, or second half of a stimulus file); reported, not enforced.", "",
+               "| Benchmark | WCE | MED | Application metric | Within limits | Stimulus |", "|:--|--:|--:|:--|:--|:--|"]
+        for r in results:
+            ho = r.get("heldout")
+            if not ho:
+                md.append(f"| {r['name']} | n/a | n/a | n/a | n/a | {r.get('heldout_reason') or ''} |")
+                continue
+            a = ho.get("app") or {}
+            app = f"{a['name']} {_fmt(a['value'], 3)} {a['unit']}" if a else "n/a"
+            md.append(f"| {r['name']} | {ho['errors']['wce']:.0f} | {ho['errors']['med']:.3f} | {app} | "
+                      f"{'yes' if ho.get('within_limits') else 'NO'} | {ho.get('note', '')} |")
+        return md
 
+    md += tables(certified, "##")
     if uncertified:
         md += ["", "## Not certified (excluded from the tables above)", "",
+               "Measured on the stimulus but without every applicable proof PROVEN (or with no proof configured); "
+               "same tables as above, kept apart from the certified results.", "",
                "| Benchmark | Tier | Reason |", "|:--|:--|:--|"]
         for r in uncertified:
             cert = r.get("certification") or {}
             reason = cert.get("reason") or "formal: " + ", ".join(f"{k}={v}" for k, v in r["formal"].items())
             md.append(f"| {r['name']} | {result_tier(r).value} | {reason} |")
+        md += tables(uncertified, "###")
 
     md += ["", "## 5. Candidate attempts", ""]
     for r in all_results:
