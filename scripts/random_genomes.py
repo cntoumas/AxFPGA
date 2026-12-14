@@ -107,7 +107,7 @@ def check_one(job: Dict[str, Any]) -> Dict[str, Any]:
     est = FpgaEstimator(family="xc7", device="xc7z010", nodsp=job["nodsp"])
     try:
         cone_res = est.evaluate_netlist(job["approx_cone"], top_module=job["cone_module"])
-        rec["cone_lcs"] = cone_res["estimated_lcs"]
+        rec["cone_luts"], rec["cone_carry4"] = cone_res["total_luts"], cone_res["carry4"]
         rec["synth_cone"] = True
     except Exception as exc:
         rec.update(synth_cone=False, error=f"cone synthesis: {str(exc)[:160]}")
@@ -115,7 +115,7 @@ def check_one(job: Dict[str, Any]) -> Dict[str, Any]:
     if job["full_synth"]:
         try:
             res = est.evaluate_netlist(final, top_module=job["top"])
-            rec["full_lcs"], rec["synth_full"] = res["estimated_lcs"], True
+            rec["full_luts"], rec["full_carry4"], rec["synth_full"] = res["total_luts"], res["carry4"], True
         except Exception as exc:
             rec.update(synth_full=False, error=f"full synthesis: {str(exc)[:160]}")
     try:

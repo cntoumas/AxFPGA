@@ -98,8 +98,6 @@ def parse(d: Path, log: str) -> Dict[str, Any]:
             r[k] = int(r[k])
     if r["slack_ns"] is not None:
         r["fmax_mhz"] = round(1000.0 / (CLK_NS - r["slack_ns"]), 2)
-    if r["luts"] is not None:
-        r["lc"] = r["luts"] + 2 * (r["carry4"] or 0)        # the framework's logic-cell measure
     r["ok"] = "AXV done" in log and r["luts"] is not None
     return r
 
@@ -132,7 +130,7 @@ def _pct(e: Optional[float], a: Optional[float]) -> Optional[float]:
 def report(rows: List[Dict[str, Any]], results: Dict[str, Dict[str, Any]], out: Path) -> None:
     by = {(r["design"], r["variant"]): r for r in rows}
     designs = sorted({r["design"] for r in rows})
-    keys = [("lc", "LC"), ("luts", "LUT"), ("ffs", "FF"), ("carry4", "CARRY4"), ("dsps", "DSP"), ("slices", "Slices"),
+    keys = [("luts", "LUT"), ("ffs", "FF"), ("carry4", "CARRY4"), ("dsps", "DSP"), ("slices", "Slices"),
             ("power_dynamic_mw", "Dyn. power mW"), ("fmax_mhz", "Fmax")]
     pairs = [("exact_rtl", "approx_yosys", "Requested: exact RTL (Vivado) vs approximate Yosys netlist (Vivado)"),
              ("exact_yosys", "approx_yosys", "Control A: both Yosys netlists through Vivado (approximation only)"),
@@ -140,14 +138,14 @@ def report(rows: List[Dict[str, Any]], results: Dict[str, Dict[str, Any]], out: 
              ("exact_rtl", "exact_yosys", "Mapping effect: exact RTL, Vivado synthesis vs Yosys mapping")]
     md = ["# Vivado implementation: exact vs approximate", "",
           f"Vivado out-of-context synth + place + route, clock {CLK_NS} ns ({1000 / CLK_NS:.0f} MHz) on every variant. "
-          "LC = LUT + 2 x CARRY4 (the framework's measure). Power: Vivado vectorless estimate (default switching "
+          "Power: Vivado vectorless estimate (default switching "
           "activity), no I/O power (out of context). Fmax = 1 / (period - WNS). Saved % = (exact - approx) / exact; "
           "for Fmax a negative value is a slower design.", ""]
     summary: Dict[str, Any] = {}
     for a, b, title in pairs:
         md += [f"## {title}", "",
                "| Design | " + " | ".join(f"{lab} {a.split('_')[0]} -> {b.split('_')[0]}" for _, lab in keys)
-               + " | Yosys LC saved % (suite) |", "|:--" + "|--:" * (len(keys) + 1) + "|"]
+               + " | Yosys LUT saved % (suite) |", "|:--" + "|--:" * (len(keys) + 1) + "|"]
         sums: Dict[str, List[float]] = {k: [] for k, _ in keys}
         for d in designs:
             ra, rb = by.get((d, a)), by.get((d, b))
@@ -163,7 +161,7 @@ def report(rows: List[Dict[str, Any]], results: Dict[str, Dict[str, Any]], out: 
                     sums[k].append(pc)
                 fmt = (lambda v: f"{v:.3f}") if k == "power_dynamic_mw" else (lambda v: f"{v:g}")
                 cells.append("-" if ea is None or eb is None else f"{fmt(ea)} -> {fmt(eb)} ({'-' if pc is None else f'{pc:+.1f}'} %)")
-            ys = (results.get(d) or {}).get("savings_pct", {}).get("logic_cells")
+            ys = (results.get(d) or {}).get("savings_pct", {}).get("luts")
             md.append(f"| {d} | " + " | ".join(cells) + f" | {'-' if ys is None else f'{ys:.1f}'} |")
         md.append("| **mean** | " + " | ".join(f"{statistics.mean(v):+.1f} %" if v else "-" for k, v in sums.items())
                   + " | |")
@@ -230,7 +228,7 @@ def main() -> None:
                 fh.write(json.dumps(r) + "\n")
                 fh.flush()
                 rows.append(r)
-                print(f"{r['design']:22} {r['variant']:13} {'ok ' if r['ok'] else 'FAIL'} LC {r.get('lc')} "
+                print(f"{r['design']:22} {r['variant']:13} {'ok ' if r['ok'] else 'FAIL'} LUT {r.get('luts')} CARRY4 {r.get('carry4')} "
                       f"slices {r.get('slices')} WNS {r.get('slack_ns')} dyn {r.get('power_dynamic_mw')} mW "
                       f"{r['time_s']:.0f}s {r.get('error', '')[:120]}", flush=True)
     (out / "vivado_results.json").write_text(json.dumps(rows, indent=1))

@@ -42,7 +42,6 @@ def flatten(r: Dict[str, Any]) -> Dict[str, Any]:
         "id": r["id"], "name": r["name"], "domain": r["domain"], "device": r["device"],
         "method": "exact design kept" if r["fell_back"] else r["method"].replace(" [raw]", "").replace(" [remapped]", ""),
         "fell_back": r["fell_back"], "tier": tier,
-        "lc_exact": ex["logic_cells"], "lc_approx": ap["logic_cells"], "lc_saved": sv["logic_cells"],
         "lut_exact": ex["luts"], "lut_approx": ap["luts"], "ff_exact": ex["ffs"], "ff_approx": ap["ffs"],
         "dsp_exact": ex["dsps"], "dsp_approx": ap["dsps"], "bram_exact": ex["brams"], "bram_approx": ap["brams"],
         "carry_exact": ex["carry4"], "carry_approx": ap["carry4"],
@@ -90,22 +89,22 @@ def barh_savings(rows: List[Dict[str, Any]], key: str, title: str, fname: str, o
     plt.close(fig)
 
 
-def fig_lc(rows: List[Dict[str, Any]], out: Path) -> None:
-    rows = sorted(rows, key=lambda r: -r["lc_exact"])
+def fig_lut(rows: List[Dict[str, Any]], out: Path) -> None:
+    rows = sorted(rows, key=lambda r: -r["lut_exact"])
     fig, ax = plt.subplots(figsize=(7.2, 3.6))
     x = np.arange(len(rows))
     w = 0.4
-    ax.bar(x - w / 2, [r["lc_exact"] for r in rows], w, color=EXACT, label="exact")
-    ax.bar(x + w / 2, [r["lc_approx"] for r in rows], w, color=APPROX, label="approximate")
+    ax.bar(x - w / 2, [r["lut_exact"] for r in rows], w, color=EXACT, label="exact")
+    ax.bar(x + w / 2, [r["lut_approx"] for r in rows], w, color=APPROX, label="approximate")
     ax.set_yscale("log")
     ax.set_xticks(x, [short(r["id"]) for r in rows], rotation=60, ha="right", fontsize=7.5)
-    ax.set_ylabel("logic cells (LUT + 2 x CARRY4), log scale")
-    ax.set_title("Logic cells: exact vs approximate", loc="left", fontsize=10.5, fontweight="bold")
+    ax.set_ylabel("LUTs, log scale")
+    ax.set_title("LUTs: exact vs approximate", loc="left", fontsize=10.5, fontweight="bold")
     ax.grid(axis="y", color=GRID, lw=0.6)
     ax.set_axisbelow(True)
     ax.legend(frameon=False)
     fig.tight_layout()
-    fig.savefig(out / "logic_cells.png")
+    fig.savefig(out / "luts.png")
     plt.close(fig)
 
 
@@ -177,10 +176,10 @@ def fig_cert(rows: List[Dict[str, Any]], out: Path) -> None:
 def fig_util(rows: List[Dict[str, Any]], out: Path) -> None:
     """Heatmap: percent change of each resource per design (positive = saved)."""
     from matplotlib.colors import LinearSegmentedColormap
-    cols = [("lc_exact", "lc_approx", "Logic cells"), ("lut_exact", "lut_approx", "LUT"), ("ff_exact", "ff_approx", "FF"),
+    cols = [("lut_exact", "lut_approx", "LUT"), ("ff_exact", "ff_approx", "FF"),
             ("dsp_exact", "dsp_approx", "DSP48"), ("carry_exact", "carry_approx", "CARRY4"),
             ("p_exact", "p_approx", "Power")]
-    rows = sorted(rows, key=lambda r: -r["lc_saved"])
+    rows = sorted(rows, key=lambda r: -r["lut_saved"])
     m = np.full((len(rows), len(cols)), np.nan)
     for i, r in enumerate(rows):
         for j, (e, a, _) in enumerate(cols):
@@ -216,31 +215,31 @@ def md_table(header: List[str], body: List[List[str]], left: int = 1) -> str:
 def build(run: Path, out: Path) -> None:
     results = json.loads((run / "results.json").read_text())
     rows = [flatten(r) for r in results]
-    rows.sort(key=lambda r: (-r["lc_saved"], r["id"]))
+    rows.sort(key=lambda r: (-r["lut_saved"], r["id"]))
     figs = out / "figures"
     figs.mkdir(parents=True, exist_ok=True)
     approx = [r for r in rows if not r["fell_back"]]
-    saved = [r["lc_saved"] for r in approx]
+    saved = [r["lut_saved"] for r in approx]
     n_cert = sum(1 for r in rows if r["tier"] == "certified")
     held_ok = sum(1 for r in approx if r["held_ok"])
     app_ok = sum(1 for r in approx if r["app_pass"])
     summary = {
         "designs": len(rows), "approximated": len(approx), "kept_exact": len(rows) - len(approx),
-        "mean_lc_saved_all": statistics.mean(r["lc_saved"] for r in rows),
-        "mean_lc_saved_approx": statistics.mean(saved) if saved else 0.0,
-        "median_lc_saved_approx": statistics.median(saved) if saved else 0.0,
-        "max_lc_saved": max(saved) if saved else 0.0, "max_lc_design": max(approx, key=lambda r: r["lc_saved"])["id"] if approx else "",
+        "mean_lut_saved_all": statistics.mean(r["lut_saved"] for r in rows),
+        "mean_lut_saved_approx": statistics.mean(saved) if saved else 0.0,
+        "median_lut_saved_approx": statistics.median(saved) if saved else 0.0,
+        "max_lut_saved": max(saved) if saved else 0.0, "max_lut_design": max(approx, key=lambda r: r["lut_saved"])["id"] if approx else "",
         "mean_power_saved_approx": statistics.mean(r["p_saved"] for r in approx) if approx else 0.0,
         "certified": n_cert, "bounded": sum(1 for r in rows if r["tier"] == "bounded-certified"),
         "uncertified": sum(1 for r in rows if r["tier"] == "uncertified"),
         "heldout_ok": held_ok, "app_ok": app_ok,
-        "lc_exact_total": sum(r["lc_exact"] for r in rows), "lc_approx_total": sum(r["lc_approx"] for r in rows),
+        "lut_exact_total": sum(r["lut_exact"] for r in rows), "lut_approx_total": sum(r["lut_approx"] for r in rows),
     }
     (out / "report_data.json").write_text(json.dumps({"summary": summary, "rows": [{k: v for k, v in r.items() if k != "quality"} | {"limit_use": limit_use(r)} for r in rows]}, indent=1))
 
-    barh_savings(approx, "lc_saved", "Logic cells saved per design", "savings_lc.png", figs)
+    barh_savings(approx, "lut_saved", "LUTs saved per design", "savings_lut.png", figs)
     barh_savings(approx, "p_saved", "Dynamic power saved per design (indicative)", "savings_power.png", figs, color="#8250df")
-    fig_lc(rows, figs)
+    fig_lut(rows, figs)
     fig_power(rows, figs)
     fig_error_use(rows, figs)
     fig_cert(rows, figs)
@@ -249,28 +248,28 @@ def build(run: Path, out: Path) -> None:
     md: List[str] = []
     md += ["# AxFPGA: results of the full suite", "",
            f"Target: Zybo Z7-10 (xc7z010clg400-1; the 89-multiplier designs on xc7z020). Synthesis: Yosys `synth_xilinx -family xc7` with DSP48 inference on. "
-           f"Cost unit: logic cells (LC = LUT + 2 x CARRY4). Power: activity-based Yosys estimate over 256 cycles, indicative only (Vivado runs decide). "
+           f"Area: LUTs (CARRY4, FF, DSP48 and BRAM reported separately). Power: activity-based Yosys estimate over 256 cycles, indicative only (Vivado runs decide). "
            f"Approximation: per-site operators (truncation, LOA, carry cuts, partial-product pruning), output-bit pruning, stacking, and relaxation behind internal registers.", "",
            "## Headline", "",
            md_table(["Measure", "Value"], [
                ["Designs evaluated", str(summary["designs"])],
                ["Approximated / kept exact", f"{summary['approximated']} / {summary['kept_exact']}"],
-               ["Mean logic cells saved (approximated designs)", f"{summary['mean_lc_saved_approx']:.1f} % (median {summary['median_lc_saved_approx']:.1f} %)"],
-               ["Best design", f"{summary['max_lc_design']} at {summary['max_lc_saved']:.1f} %"],
+               ["Mean LUTs saved (approximated designs)", f"{summary['mean_lut_saved_approx']:.1f} % (median {summary['median_lut_saved_approx']:.1f} %)"],
+               ["Best design", f"{summary['max_lut_design']} at {summary['max_lut_saved']:.1f} %"],
                ["Mean dynamic power saved (approximated designs)", f"{summary['mean_power_saved_approx']:.1f} %"],
                ["Application metric met", f"{summary['app_ok']} of {summary['approximated']}"],
                ["Held-out stream within limits", f"{summary['heldout_ok']} of {summary['approximated']}"],
                ["Formally certified (control + WCE PROVEN)", f"{summary['certified']} of {summary['designs']}"],
            ]), "",
-           "![Logic cells saved](figures/savings_lc.png)", "",
+           "![LUTs saved](figures/savings_lut.png)", "",
            "## 1. Savings and resources", ""]
     body = []
     for r in rows:
-        body.append([f"**{r['id']}**", short(r["domain"]) if False else r["domain"], f"{r['lc_exact']} -> {r['lc_approx']}", f"**{r['lc_saved']:.1f}**",
-                     f"{r['lut_exact']} -> {r['lut_approx']}", f"{r['ff_exact']} -> {r['ff_approx']}",
+        body.append([f"**{r['id']}**", short(r["domain"]) if False else r["domain"], f"{r['lut_exact']} -> {r['lut_approx']}", f"**{r['lut_saved']:.1f}**",
+                     f"{r['ff_exact']} -> {r['ff_approx']}",
                      f"{r['dsp_exact']} -> {r['dsp_approx']}", f"{r['carry_exact']} -> {r['carry_approx']}"])
-    md += [md_table(["Design", "Domain", "Logic cells", "Saved %", "LUT", "FF", "DSP48", "CARRY4"], body, left=2), "",
-           "![Logic cells](figures/logic_cells.png)", "", "![Resources saved](figures/utilization.png)", "",
+    md += [md_table(["Design", "Domain", "LUT", "LUT saved %", "FF", "DSP48", "CARRY4"], body, left=2), "",
+           "![LUTs](figures/luts.png)", "", "![Resources saved](figures/utilization.png)", "",
            "## 2. Power (indicative)", ""]
     body = [[f"**{r['id']}**", f"{r['p_exact']:.2f}", f"{r['p_approx']:.2f}", f"{r['p_saved']:.1f}"] for r in rows]
     md += [md_table(["Design", "Exact mW", "Approx mW", "Saved %"], body), "",

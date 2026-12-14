@@ -111,14 +111,14 @@ def fig_vs_baseline(rows: List[Dict[str, Any]], base: Dict[str, Dict[str, Any]],
     common = [r for r in rows if r["id"] in base]
     if not common:
         return None
-    common.sort(key=lambda r: -r["lc_saved"])
+    common.sort(key=lambda r: -r["lut_saved"])
     fig, ax = plt.subplots(figsize=(7.2, 0.32 * len(common) + 1.3))
     y = np.arange(len(common))
-    ax.barh(y + 0.2, [base[r["id"]]["savings_pct"]["logic_cells"] for r in common], 0.4, color=EXACT, label="fixed candidate menu (Tournament)")
-    ax.barh(y - 0.2, [r["lc_saved"] for r in common], 0.4, color=APPROX, label="design-space exploration")
+    ax.barh(y + 0.2, [base[r["id"]]["savings_pct"]["luts"] for r in common], 0.4, color=EXACT, label="fixed candidate menu (Tournament)")
+    ax.barh(y - 0.2, [r["lut_saved"] for r in common], 0.4, color=APPROX, label="design-space exploration")
     ax.set_yticks(y, [short(r["id"]) for r in common])
     ax.invert_yaxis()
-    ax.set_xlabel("logic cells saved vs exact (%)")
+    ax.set_xlabel("LUTs saved vs exact (%)")
     ax.set_title("Exploration vs the previous fixed menu", loc="left", fontsize=10.5, fontweight="bold")
     ax.legend(frameon=False, fontsize=7.5, loc="lower right")
     ax.grid(axis="x", color=GRID, lw=0.6)
@@ -140,35 +140,35 @@ def build(run: Path, out: Path, baseline: Optional[Path], algos: Optional[Path],
         row["pb_exact"] = r["exact"].get("power_breakdown") or {}
         row["pb_approx"] = r["approx"].get("power_breakdown") or {}
         row["exact_rewrite"] = bool(r.get("exact_rewrite"))
-    rows.sort(key=lambda r: (-r["lc_saved"], r["id"]))
+    rows.sort(key=lambda r: (-r["lut_saved"], r["id"]))
     figs = out / "figures"
     figs.mkdir(parents=True, exist_ok=True)
     approx = [r for r in rows if not r["fell_back"]]
-    saved = [r["lc_saved"] for r in approx]
+    saved = [r["lut_saved"] for r in approx]
     base = {}
     if baseline and (baseline / "results.json").exists():
         base = {r["id"]: r for r in json.loads((baseline / "results.json").read_text())}
-    base_mean_all = statistics.mean(b["savings_pct"]["logic_cells"] for b in base.values()) if base else None
+    base_mean_all = statistics.mean(b["savings_pct"]["luts"] for b in base.values()) if base else None
     summary = {
         "designs": len(rows), "approximated": len(approx), "kept_exact": len(rows) - len(approx),
-        "mean_lc_saved_all": statistics.mean(r["lc_saved"] for r in rows) if rows else 0.0,
-        "mean_lc_saved_approx": statistics.mean(saved) if saved else 0.0,
-        "median_lc_saved_approx": statistics.median(saved) if saved else 0.0,
-        "max_lc_saved": max(saved) if saved else 0.0,
-        "max_lc_design": max(approx, key=lambda r: r["lc_saved"])["id"] if approx else "",
+        "mean_lut_saved_all": statistics.mean(r["lut_saved"] for r in rows) if rows else 0.0,
+        "mean_lut_saved_approx": statistics.mean(saved) if saved else 0.0,
+        "median_lut_saved_approx": statistics.median(saved) if saved else 0.0,
+        "max_lut_saved": max(saved) if saved else 0.0,
+        "max_lut_design": max(approx, key=lambda r: r["lut_saved"])["id"] if approx else "",
         "mean_power_saved_approx": statistics.mean(r["p_saved"] for r in approx) if approx else 0.0,
         "app_ok": sum(1 for r in approx if r["app_pass"]),
         "exact_rewrites": [r["id"] for r in approx if r["exact_rewrite"]],
-        "mean_lc_saved_lossy": (statistics.mean(r["lc_saved"] for r in approx if not r["exact_rewrite"])
+        "mean_lut_saved_lossy": (statistics.mean(r["lut_saved"] for r in approx if not r["exact_rewrite"])
                                 if any(not r["exact_rewrite"] for r in approx) else 0.0),
         "baseline_mean_all": base_mean_all,
-        "lc_exact_total": sum(r["lc_exact"] for r in rows), "lc_approx_total": sum(r["lc_approx"] for r in rows),
+        "lut_exact_total": sum(r["lut_exact"] for r in rows), "lut_approx_total": sum(r["lut_approx"] for r in rows),
     }
     (out / "report_data.json").write_text(json.dumps({"summary": summary, "rows": [{k: v for k, v in r.items() if k != "quality"} for r in rows]}, indent=1, default=str))
 
-    fr.barh_savings(approx, "lc_saved", "Logic cells saved per design", "savings_lc.png", figs)
+    fr.barh_savings(approx, "lut_saved", "LUTs saved per design", "savings_lut.png", figs)
     fr.barh_savings(approx, "p_saved", "Dynamic power saved per design (indicative)", "savings_power.png", figs, color="#8250df")
-    fr.fig_lc(rows, figs)
+    fr.fig_lut(rows, figs)
     fr.fig_power(rows, figs)
     fr.fig_error_use(rows, figs)
     fr.fig_util(approx, figs)
@@ -185,7 +185,7 @@ def build(run: Path, out: Path, baseline: Optional[Path], algos: Optional[Path],
     md: List[str] = []
     md += ["# AxFPGA: design-space exploration results", "",
            "Target: Zybo Z7-10 (xc7z010clg400-1; the 89-multiplier designs on xc7z020). Synthesis: Yosys `synth_xilinx -family xc7`, "
-           "DSP48 inference on. Cost: logic cells (LC = LUT + 2 x CARRY4) + 20 x DSP48. Power: activity-based Yosys estimate over "
+           "DSP48 inference on. Area: LUTs (CARRY4, FF, DSP48 and BRAM reported separately). Power: activity-based Yosys estimate over "
            "256 cycles, indicative only.", "",
            "**Method.** The designer annotates the relaxable output and the precise control and gives the error limits. The tool "
            "extracts the safe cone C_safe and, for every approximation technique, searches it: which wire, register, adder, "
@@ -196,27 +196,27 @@ def build(run: Path, out: Path, baseline: Optional[Path], algos: Optional[Path],
            md_table(["Measure", "Value"], [
                ["Designs evaluated", str(summary["designs"])],
                ["Approximated / kept exact", f"{summary['approximated']} / {summary['kept_exact']}"],
-               ["Mean logic cells saved (all designs)", f"{summary['mean_lc_saved_all']:.1f} %"
+               ["Mean LUTs saved (all designs)", f"{summary['mean_lut_saved_all']:.1f} %"
                 + (f" (fixed menu before: {base_mean_all:.1f} %)" if base_mean_all is not None else "")],
-               ["Mean logic cells saved (approximated designs)", f"{summary['mean_lc_saved_approx']:.1f} % (median {summary['median_lc_saved_approx']:.1f} %)"],
+               ["Mean LUTs saved (approximated designs)", f"{summary['mean_lut_saved_approx']:.1f} % (median {summary['median_lut_saved_approx']:.1f} %)"],
                ["Of which exact rewrites (zero error on application and held-out stream)",
                 f"{len(summary['exact_rewrites'])}" + (f" ({', '.join(summary['exact_rewrites'])})" if summary['exact_rewrites'] else "")],
-               ["Mean logic cells saved (lossy approximations only)", f"{summary['mean_lc_saved_lossy']:.1f} %"],
-               ["Best design", f"{summary['max_lc_design']} at {summary['max_lc_saved']:.1f} %"],
+               ["Mean LUTs saved (lossy approximations only)", f"{summary['mean_lut_saved_lossy']:.1f} %"],
+               ["Best design", f"{summary['max_lut_design']} at {summary['max_lut_saved']:.1f} %"],
                ["Mean dynamic power saved (approximated designs)", f"{summary['mean_power_saved_approx']:.1f} %"],
                ["Application metric met", f"{summary['app_ok']} of {summary['approximated']}"],
-               ["Total logic cells", f"{summary['lc_exact_total']:,} -> {summary['lc_approx_total']:,}"],
-           ]), "", "![Logic cells saved](figures/savings_lc.png)", ""]
+               ["Total LUTs", f"{summary['lut_exact_total']:,} -> {summary['lut_approx_total']:,}"],
+           ]), "", "![LUTs saved](figures/savings_lut.png)", ""]
     if f_vs:
         md += ["![Exploration vs fixed menu](figures/vs_tournament.png)", ""]
 
     md += ["## 1. Savings and resources", ""]
-    body = [[f"**{r['id']}**" + (" (exact rewrite)" if r["exact_rewrite"] else ""), r["domain"], f"{r['lc_exact']} -> {r['lc_approx']}", f"**{r['lc_saved']:.1f}**",
-             f"{r['lut_exact']} -> {r['lut_approx']}", f"{r['ff_exact']} -> {r['ff_approx']}",
+    body = [[f"**{r['id']}**" + (" (exact rewrite)" if r["exact_rewrite"] else ""), r["domain"], f"{r['lut_exact']} -> {r['lut_approx']}", f"**{r['lut_saved']:.1f}**",
+             f"{r['ff_exact']} -> {r['ff_approx']}",
              f"{r['dsp_exact']} -> {r['dsp_approx']}", f"{r['carry_exact']} -> {r['carry_approx']}",
              f"{r['bram_exact']} -> {r['bram_approx']}"] for r in rows]
-    md += [md_table(["Design", "Domain", "Logic cells", "Saved %", "LUT", "FF", "DSP48", "CARRY4", "BRAM"], body, left=2), "",
-           "![Logic cells](figures/logic_cells.png)", "", "![Resources saved](figures/utilization.png)", "",
+    md += [md_table(["Design", "Domain", "LUT", "LUT saved %", "FF", "DSP48", "CARRY4", "BRAM"], body, left=2), "",
+           "![LUTs](figures/luts.png)", "", "![Resources saved](figures/utilization.png)", "",
            "### FPGA primitives (exact -> approximate)", ""]
     present = [(k, lab) for k, lab in PRIMS if any(prim_count(r["prim_exact"], k) or prim_count(r["prim_approx"], k) for r in rows)]
     body = []
@@ -282,9 +282,9 @@ def build(run: Path, out: Path, baseline: Optional[Path], algos: Optional[Path],
             body.append([t["technique"] + (" (half)" if t.get("technique_run") else ""), t["strategy"], space_s, str(t["evaluations"]),
                          f"{b['cost']} / {t['base_cost']}" if b else f"- / {t['base_cost']}",
                          (b["describe"][:60] if b else "no feasible point"),
-                         str(syn["lcs"]) if syn else "-",
+                         str(syn.get("luts", "-")) if syn else "-",
                          "pass" if chk.get("passed") else ("fail: " + "; ".join(chk.get("reasons", [])[:1])[:50] if chk.get("tries") else "-")])
-        md += [md_table(["Technique", "Search", "Space", "Evals", "Best cone cost / exact", "Best point", "Synth LC", "Design check"], body, left=2), ""]
+        md += [md_table(["Technique", "Search", "Space", "Evals", "Best cone cost / exact", "Best point", "Synth LUT", "Design check"], body, left=2), ""]
         win_t = next((t for t in x["techniques"] if w and t["technique"] == w["technique"]), None)
         if not (win_t or {}).get("explanation"):
             # whole-cone winner: explain the best per-site technique instead
@@ -296,10 +296,10 @@ def build(run: Path, out: Path, baseline: Optional[Path], algos: Optional[Path],
             if sites:
                 md += [f"Why these sites ({win_t['technique']}, metric {expl['primary'].upper()}, limit {expl['limit']}):", ""]
                 body = [[s["site"][:48], s["op"], str(s["max_k"]), str(s["k_in_best"]),
-                         f(s.get("lc_saved_per_k"), 2), f(s.get("error_per_k"), 3), f(s.get("efficiency"), 1),
+                         f(s.get("luts_saved_per_k"), 2), f(s.get("error_per_k"), 3), f(s.get("efficiency"), 1),
                          f"{s['in_top_pct']:.0f}%"] for s in sites]
-                md += [md_table(["Site", "Operator", "Max k", "k chosen", "LC saved / bit (alone)", "Error / bit (alone)",
-                                 "LC saved per % of budget", "In best 10%"], body, left=2), ""]
+                md += [md_table(["Site", "Operator", "Max k", "k chosen", "LUTs saved / bit (alone)", "Error / bit (alone)",
+                                 "LUTs saved per % of budget", "In best 10%"], body, left=2), ""]
                 md += [f"- {line}" for line in expl.get("why", [])] + [""]
     if algo_md:
         md += ["## 6. Search-algorithm comparison", "", algo_md.replace("# Search-algorithm comparison", "").strip(), ""]
@@ -321,9 +321,9 @@ def build(run: Path, out: Path, baseline: Optional[Path], algos: Optional[Path],
         for r in rows:
             b = base.get(r["id"])
             if b:
-                body.append([f"**{r['id']}**", f"{b['savings_pct']['logic_cells']:.1f}", f"{r['lc_saved']:.1f}",
-                             f"{r['lc_saved'] - b['savings_pct']['logic_cells']:+.1f}", b["method"][:40], r["method"][:60]])
-        md += [md_table(["Design", "Fixed menu LC saved %", "Exploration LC saved %", "Difference (pp)", "Fixed-menu method", "Exploration method"], body, left=1), ""]
+                body.append([f"**{r['id']}**", f"{b['savings_pct']['luts']:.1f}", f"{r['lut_saved']:.1f}",
+                             f"{r['lut_saved'] - b['savings_pct']['luts']:+.1f}", b["method"][:40], r["method"][:60]])
+        md += [md_table(["Design", "Fixed menu LUT saved %", "Exploration LUT saved %", "Difference (pp)", "Fixed-menu method", "Exploration method"], body, left=1), ""]
     (out / "REPORT.md").write_text("\n".join(md) + "\n")
     print(f"Wrote {out / 'REPORT.md'} ({len(rows)} designs)")
 

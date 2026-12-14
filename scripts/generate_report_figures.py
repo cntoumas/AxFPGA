@@ -61,7 +61,7 @@ def error_vs_bound(data, figs):
 
 
 def pareto(data, figs):
-    """Per benchmark: logic cells vs worst-case error of every candidate the tournament tried."""
+    """Per benchmark: LUTs vs worst-case error of every candidate the tournament tried."""
     items = [d for d in data if d.get("attempts")]
     cols = 4
     rows = math.ceil(len(items) / cols)
@@ -70,18 +70,18 @@ def pareto(data, figs):
         ax.set_visible(False)
     for ax, d in zip(axes.ravel(), items):
         ax.set_visible(True)
-        pts = [(a["lcs"], a["wce"], a["outcome"]) for a in d["attempts"] if a.get("lcs") is not None and a.get("wce") is not None]
-        base_lc = d["exact"]["logic_cells"]
-        for lcs, wce, outcome in pts:
-            ax.scatter(lcs, max(wce, 0.5), s=26 if outcome != "accepted" else 70,
+        pts = [(a["luts"], a["wce"], a["outcome"]) for a in d["attempts"] if a.get("luts") is not None and a.get("wce") is not None]
+        base_luts = d["exact"]["luts"]
+        for luts, wce, outcome in pts:
+            ax.scatter(luts, max(wce, 0.5), s=26 if outcome != "accepted" else 70,
                        color=OK if outcome == "accepted" else (BASE if outcome == "passed checks" else BAD),
                        marker="*" if outcome == "accepted" else "o", edgecolor=SURFACE, linewidth=0.5, zorder=3)
-        ax.axvline(base_lc, color=INK2, linestyle=":", linewidth=1)
+        ax.axvline(base_luts, color=INK2, linestyle=":", linewidth=1)
         if d["limits"].get("wce"):
             ax.axhline(d["limits"]["wce"], color=BAD, linestyle="--", linewidth=0.8)
         ax.set_yscale("log")
         ax.set_title(d["name"], loc="left", fontsize=8)
-        ax.set_xlabel("logic cells", fontsize=7)
+        ax.set_xlabel("LUTs", fontsize=7)
         ax.set_ylabel("WCE (log)", fontsize=7)
         ax.grid(color=GRID, linewidth=0.5)
         ax.set_axisbelow(True)
@@ -89,7 +89,7 @@ def pareto(data, figs):
     handles = [Line2D([], [], marker="*", color=OK, linestyle="", markersize=9, label="accepted champion"),
                Line2D([], [], marker="o", color=BASE, linestyle="", label="passed checks"),
                Line2D([], [], marker="o", color=BAD, linestyle="", label="rejected"),
-               Line2D([], [], color=INK2, linestyle=":", label="exact design LCs"),
+               Line2D([], [], color=INK2, linestyle=":", label="exact design LUTs"),
                Line2D([], [], color=BAD, linestyle="--", label="WCE bound")]
     fig.legend(handles=handles, loc="lower center", ncol=5, frameon=False)
     fig.suptitle("Tournament candidates: area vs worst-case error", x=0.01, ha="left", fontweight="bold")
@@ -126,17 +126,17 @@ def power_breakdown(data, figs):
 
 
 def savings_scatter(data, figs):
-    """Logic-cell savings vs power savings, one point per benchmark."""
+    """LUT savings vs power savings, one point per benchmark."""
     fig, ax = plt.subplots(figsize=(6.4, 5), dpi=200)
     for d in data:
-        lc, pw = d["savings_pct"]["logic_cells"], d["savings_pct"]["dynamic_power_mw"]
-        ax.scatter(lc, pw, s=60, color=APPROX if not d.get("fell_back") else INK2, edgecolor=SURFACE, zorder=3)
-        ax.annotate(d["name"], (lc, pw), textcoords="offset points", xytext=(5, 4), fontsize=7, color=INK2)
-    lim = max(10, max(max(d["savings_pct"]["logic_cells"], d["savings_pct"]["dynamic_power_mw"]) for d in data) * 1.1)
+        lut, pw = d["savings_pct"]["luts"], d["savings_pct"]["dynamic_power_mw"]
+        ax.scatter(lut, pw, s=60, color=APPROX if not d.get("fell_back") else INK2, edgecolor=SURFACE, zorder=3)
+        ax.annotate(d["name"], (lut, pw), textcoords="offset points", xytext=(5, 4), fontsize=7, color=INK2)
+    lim = max(10, max(max(d["savings_pct"]["luts"], d["savings_pct"]["dynamic_power_mw"]) for d in data) * 1.1)
     ax.plot([0, lim], [0, lim], color=GRID, linestyle="--", linewidth=1, zorder=1)
     ax.set_xlim(-2, lim)
     ax.set_ylim(-2, lim)
-    ax.set_xlabel("Logic-cell savings (%)")
+    ax.set_xlabel("LUT savings (%)")
     ax.set_ylabel("Dynamic-power savings (%)")
     ax.set_title("Area savings vs power savings (grey = exact design kept)", loc="left")
     ax.grid(color=GRID, linewidth=0.6)
@@ -198,18 +198,18 @@ def wce_percent(data, figs):
 
 
 def wce_vs_savings(data, figs):
-    """Trade-off: WCE % (x, log) against logic-cell savings (y)."""
+    """Trade-off: WCE % (x, log) against LUT savings (y)."""
     pts = [d for d in data if d["errors"].get("wce_pct") is not None and not d.get("fell_back")]
     if not pts:
         return
     fig, ax = plt.subplots(figsize=(6.6, 4.8), dpi=200)
     for d in pts:
-        x, yv = max(d["errors"]["wce_pct"], 1e-7), d["savings_pct"]["logic_cells"]
+        x, yv = max(d["errors"]["wce_pct"], 1e-7), d["savings_pct"]["luts"]
         ax.scatter(x, yv, s=60, color=APPROX, edgecolor=SURFACE, zorder=3)
         ax.annotate(d["name"], (x, yv), textcoords="offset points", xytext=(5, 4), fontsize=7, color=INK2)
     ax.set_xscale("log")
     ax.set_xlabel("WCE, % of output full-scale range (log)")
-    ax.set_ylabel("Logic-cell savings (%)")
+    ax.set_ylabel("LUT savings (%)")
     ax.set_title("Accuracy vs area trade-off (approximated designs)", loc="left")
     ax.grid(color=GRID, linewidth=0.6)
     ax.set_axisbelow(True)

@@ -162,7 +162,7 @@ def main():
         else:
             w, check = wce_against(net, ref, a.output, int(a.fmt[1:]), a.fmt[0] == "s"), f"random 2^{EXHAUSTIVE_BITS} vs exact netlist"
         rows.append({"point": f.parent.name if f.parent.name.startswith("p") else "exact", "luts": net.luts,
-                     "carry4": net.carry4, "lcs": net.luts + 2 * net.carry4, "wce_checked": w, "check": check})
+                     "carry4": net.carry4, "wce_checked": w, "check": check})
         print(rows[-1], flush=True)
     with open(a.out, "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0]))

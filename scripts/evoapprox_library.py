@@ -98,7 +98,7 @@ def one(args):
     r = FpgaEstimator(nodsp=True).evaluate_netlist(path, top, verify=False)
     h = header(Path(path))
     return {"name": top, "wce": h.get("WCE"), "mae": h.get("MAE"),
-            "luts": r["total_luts"], "carry4": r["carry4"], "lc": r["estimated_lcs"], "depth": r["logic_levels"]}
+            "luts": r["total_luts"], "carry4": r["carry4"], "depth": r["logic_levels"]}
 
 
 def main():

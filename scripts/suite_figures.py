@@ -62,7 +62,7 @@ def main() -> None:
 
     # 1. Utilization small multiples
     panels = [("luts", "LUTs", True), ("ffs", "Flip-flops", True), ("dsps", "DSP48E1", False),
-              ("brams", "Block RAM", False), ("logic_cells", "Logic cells (LUT + 2xCARRY4)", True)]
+              ("brams", "Block RAM", False), ("carry4", "CARRY4", True)]
     fig, axes = plt.subplots(1, len(panels), figsize=(15, 0.42 * len(names) + 1.6), sharey=True, dpi=200)
     for ax, (k, title, log) in zip(axes, panels):
         _grouped_barh(ax, names, [d["exact"][k] for d in data], [d["approx"][k] for d in data], title, log=log)
@@ -86,9 +86,9 @@ def main() -> None:
     fig, ax = plt.subplots(figsize=(8, 0.42 * len(names) + 1.4), dpi=200)
     y = np.arange(len(names))
     h = 0.38
-    lc = [d["savings_pct"]["logic_cells"] for d in data]
+    lut = [d["savings_pct"]["luts"] for d in data]
     pw = [d["savings_pct"]["dynamic_power_mw"] for d in data]
-    ax.barh(y - h / 2 - 0.01, lc, h, color=BASE, label="Logic-cell savings", edgecolor=SURFACE, linewidth=1)
+    ax.barh(y - h / 2 - 0.01, lut, h, color=BASE, label="LUT savings", edgecolor=SURFACE, linewidth=1)
     ax.barh(y + h / 2 + 0.01, pw, h, color=APPROX, label="Dynamic-power savings", edgecolor=SURFACE, linewidth=1)
     ax.set_yticks(y)
     ax.set_yticklabels(names)
@@ -98,7 +98,7 @@ def main() -> None:
     ax.set_axisbelow(True)
     ax.set_xlabel("Savings vs baseline (%)")
     ax.set_title("Savings and application-metric outcome", loc="left")
-    xmax = max([1.0] + lc + pw)
+    xmax = max([1.0] + lut + pw)
     for i, d in enumerate(data):
         a = d["app"]
         v = a["value"]

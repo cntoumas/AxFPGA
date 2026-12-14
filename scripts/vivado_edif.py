@@ -126,9 +126,6 @@ def parse_util(d: Path) -> Dict[str, Any]:
     for k in ("luts", "ffs", "slices", "dsps", "muxf7", "muxf8", "lut_mem"):
         if r[k] is not None:
             r[k] = int(r[k])
-    if r["luts"] is not None:
-        r["lc"] = r["luts"] + 2 * r["carry4"]                       # on occupied LUT sites
-        r["lc_cells"] = r["lut_cells"] + 2 * r["carry4"]            # on netlist LUT cells (the suite's measure)
     return r
 
 
@@ -379,26 +376,26 @@ def report(out: Path, results: Dict[str, Dict[str, Any]], impl: Dict, sim: Dict,
           f"Both variants: the netlist Yosys mapped in the suite run, written as EDIF; Vivado link_design (out of "
           f"context), place_design, phys_opt_design, route_design. No Vivado synthesis, no opt_design. Clock "
           f"{period:g} ns ({1000 / period:.0f} MHz). Saved % = (exact - approx) / exact.", "",
-          "LC cells = netlist LUT cells + 2 x CARRY4 (the suite's measure; it follows the Yosys netlist by "
-          "construction, since Vivado does not re-map it). LC sites = occupied LUT sites + 2 x CARRY4: Vivado packs "
-          "two small LUTs into one site, so this is the area the device actually spends.", "",
+          "LUT cells = LUT primitives in the netlist (they follow the Yosys netlist by construction, since Vivado "
+          "does not re-map it). LUT sites = occupied LUT sites after placement: Vivado packs two small LUTs into "
+          "one site, so this is the LUT area the device actually spends.", "",
           "## Resources after route", "",
-          "| Design | LC cells | LC sites | LUT sites | FF | CARRY4 | DSP | BRAM tiles | Slices | note |",
-          "|:--|--:|--:|--:|--:|--:|--:|--:|--:|:--|"]
-    lc_sv, sl_sv, lcc_sv = {}, {}, {}
+          "| Design | LUT cells | LUT sites | FF | CARRY4 | DSP | BRAM tiles | Slices | note |",
+          "|:--|--:|--:|--:|--:|--:|--:|--:|:--|"]
+    lut_sv, sl_sv, lutc_sv = {}, {}, {}
     for d in designs:
         e, a = impl.get((d, "exact"), {}), impl.get((d, "approx"), {})
         if not e.get("ok"):
-            md.append(f"| {d} | exact run failed: {e.get('error', '')[:80]} | | | | | | | | |")
+            md.append(f"| {d} | exact run failed: {e.get('error', '')[:80]} | | | | | | | |")
             continue
         if d not in pairs:
             why = "exact fallback" if results[d]["fell_back"] else "approx run failed: " + a.get("error", "")[:80]
-            md.append(f"| {d} | {e['lc_cells']} | {e['lc']} | {e['luts']} | {e['ffs']} | {e['carry4']} | {e['dsps']} | "
+            md.append(f"| {d} | {e['lut_cells']} | {e['luts']} | {e['ffs']} | {e['carry4']} | {e['dsps']} | "
                       f"{e['bram_tiles']:g} | {e['slices']} | {why} |")
             continue
-        lc_sv[d], sl_sv[d], lcc_sv[d] = _pct(e["lc"], a["lc"]), _pct(e["slices"], a["slices"]), _pct(e["lc_cells"], a["lc_cells"])
+        lut_sv[d], sl_sv[d], lutc_sv[d] = _pct(e["luts"], a["luts"]), _pct(e["slices"], a["slices"]), _pct(e["lut_cells"], a["lut_cells"])
         cell = lambda k: f"{e[k]:g} -> {a[k]:g}" + ("" if _pct(e[k], a[k]) is None else f" ({_pct(e[k], a[k]):+.1f} %)")
-        md.append(f"| {d} | " + " | ".join(cell(k) for k in ("lc_cells", "lc", "luts", "ffs", "carry4", "dsps", "bram_tiles", "slices"))
+        md.append(f"| {d} | " + " | ".join(cell(k) for k in ("lut_cells", "luts", "ffs", "carry4", "dsps", "bram_tiles", "slices"))
                   + f" | {tag(d)} |")
     md.append("")
     drift = []
@@ -472,12 +469,12 @@ def report(out: Path, results: Dict[str, Dict[str, Any]], impl: Dict, sim: Dict,
         return f"| {label} | {len(v)} | " + ("- | - |" if not v else f"{statistics.mean(v):+.1f} % | {statistics.median(v):+.1f} % |")
 
     md += ["## Summary", "", "| Quantity | Designs | Mean | Median |", "|:--|--:|--:|--:|",
-           line("LC cells saved, all approximated designs", lcc_sv, pairs),
-           line("LC cells saved, without the prefix adders", lcc_sv, [d for d in pairs if d not in adders]),
-           line("LC cells saved, without prefix adders and exact rewrites", lcc_sv, [d for d in pairs if d not in adders | rew]),
-           line("LC sites saved, all approximated designs", lc_sv, pairs),
-           line("LC sites saved, without the prefix adders", lc_sv, [d for d in pairs if d not in adders]),
-           line("LC sites saved, without prefix adders and exact rewrites", lc_sv, [d for d in pairs if d not in adders | rew]),
+           line("LUT cells saved, all approximated designs", lutc_sv, pairs),
+           line("LUT cells saved, without the prefix adders", lutc_sv, [d for d in pairs if d not in adders]),
+           line("LUT cells saved, without prefix adders and exact rewrites", lutc_sv, [d for d in pairs if d not in adders | rew]),
+           line("LUT sites saved, all approximated designs", lut_sv, pairs),
+           line("LUT sites saved, without the prefix adders", lut_sv, [d for d in pairs if d not in adders]),
+           line("LUT sites saved, without prefix adders and exact rewrites", lut_sv, [d for d in pairs if d not in adders | rew]),
            line("Slices saved, all approximated designs", sl_sv, pairs),
            line("Fmax change, all approximated designs", fm_sv, pairs),
            line("SAIF dynamic power saved, valid runs", pw_sv, [d for d in pairs if pw_valid.get(d)]),
@@ -494,7 +491,7 @@ def report(out: Path, results: Dict[str, Dict[str, Any]], impl: Dict, sim: Dict,
     (out / "VIVADO_EDIF_REPORT.md").write_text("\n".join(md))
     (out / "vivado_edif_results.json").write_text(json.dumps(
         {"clk_ns": period, "impl": [v for _, v in sorted(impl.items())], "sim": [v for _, v in sorted(sim.items())],
-         "error_check": checks, "lc_cells_saved_pct": lcc_sv, "lc_sites_saved_pct": lc_sv, "saif_power_saved_pct": pw_sv, "saif_valid": pw_valid}, indent=1))
+         "error_check": checks, "lut_cells_saved_pct": lutc_sv, "lut_sites_saved_pct": lut_sv, "saif_power_saved_pct": pw_sv, "saif_valid": pw_valid}, indent=1))
 
 
 # ------------------------------------------------------------------------------------------------------- main
@@ -559,7 +556,7 @@ def main() -> None:
             for f in as_completed([pool.submit(impl_one, j) for j in jobs]):
                 r = f.result()
                 impl[(r["design"], r["variant"])] = r
-                print(f"impl {r['design']:20} {r['variant']:7} {'ok ' if r['ok'] else 'FAIL'} LC {r.get('lc')} WNS {r.get('wns')} "
+                print(f"impl {r['design']:20} {r['variant']:7} {'ok ' if r['ok'] else 'FAIL'} LUT {r.get('luts')} CARRY4 {r.get('carry4')} WNS {r.get('wns')} "
                       f"WHS {r.get('whs')} clk {r.get('clk_arrival')} {r.get('impl_s')}s {r.get('error', '')[:150]}", flush=True)
     sim = {} if a.force or a.redo_sim else {k: v for k, v in load("sim.json").items() if v.get("ok")}
     if not a.report_only:

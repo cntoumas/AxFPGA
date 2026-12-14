@@ -163,9 +163,9 @@ def summarize(rows: List[Dict[str, Any]], out: Path, budget: Any = None) -> Dict
     winner = min(meta_algos, key=lambda a: (mean_rank[a], -statistics.mean(table[(d, a)]["hv_mean"] for d in designs)))
     md = ["# Search-algorithm comparison", "",
           f"Space: the joint per-site genome (truncation, LOA, carry cut, partial-product pruning) on the extracted cone. Budget {budget or 'see runs.json'} "
-          "evaluations per run; seeds per algorithm as listed in runs.json. Saving = cone cost (LC + 20 x DSP48) saved by the best "
+          "evaluations per run; seeds per algorithm as listed in runs.json. Saving = cone LUTs saved by the best "
           "feasible point. HV = hypervolume of the feasible (cost, power, depth) front against the exact cone, normalized. "
-          "MO HV = hypervolume of the (power, LC, FF, DSP) front, the PMOTS objectives; '-' where the run did not record it.", "",
+          "MO HV = hypervolume of the (power, LUT, CARRY4, FF, DSP) front, the PMOTS objectives; '-' where the run did not record it.", "",
           "| Design | Algorithm | Saving % mean | std | best | HV mean | MO HV mean | evals to 95 % |",
           "|:--|:--|--:|--:|--:|--:|--:|--:|"]
     for d in designs:
