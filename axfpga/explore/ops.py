@@ -330,9 +330,10 @@ def _ppl_units(n: int, m: int) -> List[Tuple[int, int]]:
     return sorted(units, key=lambda u: (u[1], u[0]))
 
 
-def _apply_ppl(module, cell, k: int) -> None:
+def _apply_ppl(module, cell, k: int, comp: str = "zero") -> None:
     """LUT-granular partial-product pruning (unsigned): the multiplier rebuilt as fused row pairs, the k
-    lowest-weight (pair, column) LUT units removed, the most-significant row pair kept exact."""
+    lowest-weight (pair, column) LUT units removed, the most-significant row pair kept exact. comp "mid" adds the
+    expected value of the removed terms under uniform operand bits (each a_i b_j is 1 with probability 1/4)."""
     ys = _ys()
     y = cell.getPort(_id("\\Y"))
     yw = y.size()
@@ -343,6 +344,9 @@ def _apply_ppl(module, cell, k: int) -> None:
     a_bits, b_bits = list(a_sig.bits())[:n], list(b_sig.bits())[:m]
     dropped = set(_ppl_units(n, m)[:k])
     zero = ys.SigBit(ys.State.S0)
+    lost = sum(1 << (i + j) for j in range(min(m, yw)) for i in range(n)
+               if i + j < yw and (j // 2, i + 2 * (j // 2) + (j % 2)) in dropped)
+    bias = (lost + 2) // 4 if comp == "mid" else 0
 
     def row(j: int, p: int) -> Optional[Any]:
         """(a & {b_j}) << j on yw bits without the terms of dropped units."""
@@ -377,6 +381,8 @@ def _apply_ppl(module, cell, k: int) -> None:
     acc = sums[0]
     for t in sums[1:]:
         acc = add(acc, t, "axc_ppl_sum")
+    if bias:
+        acc = add(acc, ys.SigSpec(ys.Const(bias, yw)), "axc_ppl_bias")
     module.connect(y, acc)
 
 
@@ -539,7 +545,7 @@ def apply_genome(module, genome: Dict[str, Dict[str, Any]], out_wire: Optional[s
             elif op == "lpa":
                 cell = _apply_lpa(module, cell, k)
             elif op == "ppl":
-                _apply_ppl(module, cell, k)
+                _apply_ppl(module, cell, k, comp)
                 cell = None
             elif op == "csd":
                 _apply_csd(module, cell, k)

@@ -25,7 +25,7 @@ def _short(key: str) -> str:
     return hashlib.sha1(key.encode()).hexdigest()[:12]
 
 
-COMP_OPS = ("trunc", "wire", "out", "depth", "cells", "rows")      # operators that take a correction constant
+COMP_OPS = ("trunc", "wire", "out", "depth", "cells", "rows", "ppl")      # operators that take a correction constant
 STACK = "|"                # stacked gene: "<site>|<operator>"
 
 

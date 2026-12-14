@@ -128,3 +128,25 @@ def test_csd_matches_model(tmp_path, k):
     vecs = [{"x": x} for x in range(256)]
     got = _simulate(tmp_path, r["written"]["g"], "c8", {"x": 8}, "y", 16, vecs, f"csd{k}")
     assert got == [(v["x"] * c) & 0xFFFF for v in vecs]
+
+
+def ppl_bias(k, n=6, m=6):
+    from axfpga.explore.ops import _ppl_units
+    drop = set(_ppl_units(n, m)[:k])
+    lost = sum(1 << (i + j) for j in range(m) for i in range(n) if (j // 2, i + j) in drop)
+    return (lost + 2) // 4
+
+
+@needs_tools
+@pytest.mark.parametrize("k", [3, 10])
+def test_ppl_mid_adds_expected_loss(tmp_path, k):
+    res = _ops(tmp_path, MUL, "m6", {}, sites=True)
+    s = _site(res, "mul")
+    r = _ops(tmp_path, MUL, "m6", {"g": {s["id"]: {"op": "ppl", "k": k, "comp": "mid"}}})
+    vecs = [{"a": a, "b": b} for a in range(64) for b in range(0, 64, 5)]
+    got = _simulate(tmp_path, r["written"]["g"], "m6", {"a": 6, "b": 6}, "y", 12, vecs, f"pplm{k}")
+    assert got == [(ppl_model(v["a"], v["b"], k) + ppl_bias(k)) & 0xFFF for v in vecs]
+    exact = [v["a"] * v["b"] for v in vecs]
+    bias_zero = sum(e - ppl_model(v["a"], v["b"], k) for e, v in zip(exact, vecs)) / len(vecs)
+    bias_mid = sum(e - g for e, g in zip(exact, got)) / len(vecs)
+    assert abs(bias_mid) < abs(bias_zero)
