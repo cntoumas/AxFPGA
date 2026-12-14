@@ -92,11 +92,14 @@ SITES = {
         "balanced": ["seq_mac.mul_out|wce<=1024", "seq_mac.add_out|wce<=256; mred<=3%"],
         "mul": ["seq_mac.mul_out|wce<=1024"],
         "loose": ["seq_mac.mul_out|wce<=2048", "seq_mac.add_out|wce<=1024; mred<=6%"],
+        # output-driven: the output SQNR/MRED decide; the sites keep only a sanity WCE cap
+        "output": ["seq_mac.mul_out|wce<=4096", "seq_mac.add_out|wce<=4096"],
     },
     "koios_tpu_small_os": {
         "balanced": ["seq_mac.mul_out_temp|wce<=4", "seq_mac.add_out|wce<=4; mred<=3%"],
         "mul": ["seq_mac.mul_out_temp|wce<=4"],
         "loose": ["seq_mac.mul_out_temp|wce<=8", "seq_mac.add_out|wce<=8; mred<=6%"],
+        "output": ["seq_mac.mul_out_temp|wce<=16", "seq_mac.add_out|wce<=32"],
     },
 }
 SITES_PROFILE = os.environ.get("KOIOS_SITES", "").strip()   # empty: the legacy unbounded relax_internal regions
