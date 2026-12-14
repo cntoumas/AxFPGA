@@ -21,7 +21,7 @@ from axfpga.explore.techniques import COMP_SET, Technique, genome_key
 logger = logging.getLogger("axfpga.explore")
 
 DEFAULT_ALGORITHM = "NSGA2"
-ALGORITHMS = ("NSGA2", "PMOTS", "random", "OriginalTS", "greedy", "EliteSingleGA", "OriginalSA", "JADE", "OriginalACOR")
+ALGORITHMS = ("NSGA2", "PMOTS", "random", "OriginalTS", "greedy", "GNSGA2", "EliteSingleGA", "OriginalSA", "JADE", "OriginalACOR")
 BUDGET_FE = 1000
 BUDGET_S = 1800
 POPULATION = 40                      # NSGA-II population
@@ -701,6 +701,16 @@ class Exploration:
                 self._random()
             elif self.algorithm == "greedy":
                 self._greedy()
+            elif self.algorithm == "GNSGA2":
+                # greedy descent on half the budget, then NSGA-II seeded with the greedy path's best points
+                full = self.budget_fe
+                self.budget_fe = self.calls + max(1, (full - self.calls) // 2)
+                self._greedy()
+                self.budget_fe = full
+                feas = sorted((r for r in self.archive if r["feasible"] and r["cost"] is not None),
+                              key=lambda r: (r["fitness"], genome_key(r["genome"])))
+                self.warm = [r["genome"] for r in feas[:max(POP_SIZE, self.population) // 2]]
+                self._nsga2()
             else:
                 if not self.warm:
                     feas = sorted((r for r in self.archive if r["feasible"] and r["cost"] is not None),
