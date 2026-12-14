@@ -11,7 +11,7 @@ from axfpga.explore import gates
 from axfpga.explore.techniques import STACK
 from axfpga.operators import core
 
-OPS = ("trunc", "wire", "out", "loa", "nibble", "ppg") + gates.GATE_OPS
+OPS = ("trunc", "wire", "out", "loa", "lpa", "nibble", "ppg", "ppl", "csd") + gates.GATE_OPS
 COMPS = ("zero", "mid")
 MAX_WIRE_SITES = 16
 
@@ -69,12 +69,19 @@ def list_sites(module, out_wire: Optional[str] = None, max_wire_sites: int = MAX
         else:
             ops = ["trunc"]
             if s["kind"] == "add":
-                ops += ["loa", "nibble"]
+                ops += ["loa", "lpa", "nibble"]
             if s["kind"] == "mul" and not (s["a"]["const"] or s["b"]["const"]):
-                ops.append("ppg")
-            s["ops"] = ops
+                ops += ["ppg", "ppl"]
             var = [o for o in (s["a"], s["b"]) if o is not None and not o["const"]]
             s["max_loa"] = s["max_k"]
+            s["max_lpa"] = s["max_k"]
+            if s["kind"] == "mul" and not (s["a"]["const"] or s["b"]["const"]):
+                s["max_ppl"] = len(_ppl_units(s["a"]["eff_width"], s["b"]["eff_width"]))
+            csd = _const_csd(module, s["id"]) if s["kind"] == "mul" and len(var) == 1 else None
+            if csd and len(csd) > 1:
+                ops.append("csd")
+                s["max_csd"] = len(csd) - 1          # at least one digit stays
+            s["ops"] = ops
             s["max_nibble"] = max(0, (min(o["eff_width"] for o in var) - 1) // 4) if var else 0
             s["max_ppg"] = (s["a"]["eff_width"] + s["b"]["eff_width"] - 2) if s["kind"] == "mul" else 0
         sites.append(s)
@@ -166,6 +173,45 @@ def _apply_loa(module, cell, k: int):
     cin_ext.extend_u0(hi_w, False)
     hi = module.addWire(_uniq(module, "axc_loa_hi"), hi_w)
     module.addAdd(_uniq(module, "axc_loa_addc"), ys.SigSpec(s1), cin_ext, ys.SigSpec(hi))
+    new_y = ys.SigSpec(lo)
+    new_y.append(ys.SigSpec(hi))
+    module.remove(cell)
+    module.connect(y, new_y)
+    return upper
+
+
+def _apply_lpa(module, cell, k: int):
+    """LUT-predicted adder: low bit i = a_i ^ b_i ^ c_i with the carry c_i predicted from bits i-1 and i-2
+    (c_i = g_{i-1} | p_{i-1} g_{i-2}), six inputs per bit (one LUT6); the upper adder (returned) gets c_k as carry."""
+    ys = _ys()
+    y = cell.getPort(_id("\\Y"))
+    yw = y.size()
+    k = min(k, yw - 1)
+    if k <= 0:
+        return cell
+    a, b = _extended(cell, "A", yw), _extended(cell, "B", yw)
+
+    def shifted(x, d):
+        """bits j - d of x for j = 0..k (constant 0 below bit 0)."""
+        out = ys.SigSpec(ys.Const(0, d))
+        out.append(x.extract(0, k + 1 - d))
+        return out
+
+    def gate(kind, x, z, w):
+        o = ys.SigSpec(module.addWire(_uniq(module, f"axc_lpa_{kind}"), w))
+        getattr(module, {"and": "addAnd", "or": "addOr", "xor": "addXor"}[kind])(_uniq(module, f"axc_lpa_{kind}_c"), x, z, o)
+        return o
+
+    a1, b1, a2, b2 = shifted(a, 1), shifted(b, 1), shifted(a, 2), shifted(b, 2)
+    c = gate("or", gate("and", a1, b1, k + 1), gate("and", gate("xor", a1, b1, k + 1), gate("and", a2, b2, k + 1), k + 1), k + 1)
+    lo = gate("xor", gate("xor", a.extract(0, k), b.extract(0, k), k), c.extract(0, k), k)
+    hi_w = yw - k
+    s1 = module.addWire(_uniq(module, "axc_lpa_s1"), hi_w)
+    upper = module.addAdd(_uniq(module, "axc_lpa_add"), a.extract(k, hi_w), b.extract(k, hi_w), ys.SigSpec(s1))
+    cin = c.extract(k, 1)
+    cin.extend_u0(hi_w, False)
+    hi = module.addWire(_uniq(module, "axc_lpa_hi"), hi_w)
+    module.addAdd(_uniq(module, "axc_lpa_addc"), ys.SigSpec(s1), cin, ys.SigSpec(hi))
     new_y = ys.SigSpec(lo)
     new_y.append(ys.SigSpec(hi))
     module.remove(cell)
@@ -275,6 +321,141 @@ def _apply_ppg(module, cell, k: int) -> None:
         module.connect(y, p)
 
 
+def _ppl_units(n: int, m: int) -> List[Tuple[int, int]]:
+    """LUT units of an n x m unsigned array multiplier with rows fused in pairs (one LUT6 adds a_i b_2p and
+    a_{i-1} b_2p+1 of a column): (pair, column), in weight order; the most-significant pair is never pruned."""
+    pairs = (m + 1) // 2
+    units = [(p, c) for p in range(max(0, pairs - 1)) for c in range(2 * p, 2 * p + n + 1)]
+    return sorted(units, key=lambda u: (u[1], u[0]))
+
+
+def _apply_ppl(module, cell, k: int) -> None:
+    """LUT-granular partial-product pruning (unsigned): the multiplier rebuilt as fused row pairs, the k
+    lowest-weight (pair, column) LUT units removed, the most-significant row pair kept exact."""
+    ys = _ys()
+    y = cell.getPort(_id("\\Y"))
+    yw = y.size()
+    if k <= 0:
+        return
+    a_sig, b_sig = cell.getPort(_id("\\A")), cell.getPort(_id("\\B"))
+    n, m = min(core._effective_width(a_sig), yw), min(core._effective_width(b_sig), yw)
+    a_bits, b_bits = list(a_sig.bits())[:n], list(b_sig.bits())[:m]
+    dropped = set(_ppl_units(n, m)[:k])
+    zero = ys.SigBit(ys.State.S0)
+
+    def row(j: int, p: int) -> Optional[Any]:
+        """(a & {b_j}) << j on yw bits without the terms of dropped units."""
+        if j >= m or j >= yw:
+            return None
+        xs = [a_bits[i] if (p, i + 2 * p + (1 if j % 2 else 0)) not in dropped else zero for i in range(n)]
+        xs = xs[:yw - j]
+        if all(x == zero for x in xs):
+            return None
+        t = module.addWire(_uniq(module, "axc_ppl"), len(xs))
+        module.addAnd(_uniq(module, "axc_ppl_and"), ys.SigSpec(xs), ys.SigSpec(b_bits[j], len(xs)), ys.SigSpec(t))
+        out = ys.SigSpec(ys.Const(0, j)) if j else ys.SigSpec()
+        out.append(ys.SigSpec(t))
+        if out.size() < yw:
+            out.append(ys.SigSpec(ys.Const(0, yw - out.size())))
+        return out
+
+    def add(x, z, tag):
+        w = module.addWire(_uniq(module, tag), yw)
+        module.addAdd(_uniq(module, tag + "_c"), x, z, ys.SigSpec(w))
+        return ys.SigSpec(w)
+
+    sums = []
+    for p in range((m + 1) // 2):
+        rs = [r for r in (row(2 * p, p), row(2 * p + 1, p)) if r is not None]
+        if rs:
+            sums.append(rs[0] if len(rs) == 1 else add(rs[0], rs[1], "axc_ppl_pair"))
+    module.remove(cell)
+    if not sums:
+        module.connect(y, ys.SigSpec(ys.Const(0, yw)))
+        return
+    acc = sums[0]
+    for t in sums[1:]:
+        acc = add(acc, t, "axc_ppl_sum")
+    module.connect(y, acc)
+
+
+def _csd(v: int) -> List[Tuple[int, int]]:
+    """Canonical signed digits of v: (position, +1 / -1), least significant first."""
+    out, i = [], 0
+    while v:
+        if v & 1:
+            d = 2 - (v & 3)          # +1 when v = 1 mod 4, -1 when v = 3 mod 4
+            out.append((i, d))
+            v -= d
+        v >>= 1
+        i += 1
+    return out
+
+
+def _const_operand(cell) -> Optional[Tuple[str, int]]:
+    """(variable port, signed constant value) of a multiplier with exactly one constant operand."""
+    signed = bool(_param_int(cell, "\\A_SIGNED")) and bool(_param_int(cell, "\\B_SIGNED"))
+    for cport, vport in (("A", "B"), ("B", "A")):
+        sig = cell.getPort(_id("\\" + cport))
+        if core._is_const(sig) and not core._is_const(cell.getPort(_id("\\" + vport))):
+            bits = [1 if b.data == _ys().State.S1 else 0 for b in sig.bits()]
+            v = sum(x << i for i, x in enumerate(bits))
+            if signed and bits and bits[-1]:
+                v -= 1 << len(bits)
+            return vport, v
+    return None
+
+
+def _const_csd(module, sid: str) -> Optional[List[Tuple[int, int]]]:
+    for s, cell, kind in core._site_cells(module):
+        if s == sid and kind == "mul":
+            co = _const_operand(cell)
+            return _csd(co[1]) if co else None
+    return None
+
+
+def _apply_csd(module, cell, k: int) -> None:
+    """Constant multiplier as shift-and-add of the constant's canonical signed digits, the k least-significant
+    nonzero digits dropped (each one an adder less)."""
+    ys = _ys()
+    y = cell.getPort(_id("\\Y"))
+    yw = y.size()
+    co = _const_operand(cell)
+    if co is None or k <= 0:
+        return
+    vport, value = co
+    digits = _csd(value)
+    keep = digits[min(k, len(digits) - 1):]
+    signed = bool(_param_int(cell, "\\A_SIGNED")) and bool(_param_int(cell, "\\B_SIGNED"))
+    x = ys.SigSpec(cell.getPort(_id("\\" + vport)))
+    x.extend_u0(yw, signed)
+
+    def term(pos: int) -> Any:
+        t = ys.SigSpec(ys.Const(0, pos)) if pos else ys.SigSpec()
+        t.append(x.extract(0, yw - pos))
+        return t
+
+    pos_t = [term(p) for p, d in keep if d > 0 and p < yw]
+    neg_t = [term(p) for p, d in keep if d < 0 and p < yw]
+
+    def total(ts):
+        if not ts:
+            return ys.SigSpec(ys.Const(0, yw))
+        acc = ts[0]
+        for t in ts[1:]:
+            w = module.addWire(_uniq(module, "axc_csd_sum"), yw)
+            module.addAdd(_uniq(module, "axc_csd_add"), acc, t, ys.SigSpec(w))
+            acc = ys.SigSpec(w)
+        return acc
+
+    p, q = total(pos_t), total(neg_t)
+    module.remove(cell)
+    if neg_t:
+        module.addSub(_uniq(module, "axc_csd_sub"), p, q, y)
+    else:
+        module.connect(y, p)
+
+
 def gate_sites(cone: str, module: Optional[str], out_wire: Optional[str], when: str = "auto") -> List[Dict[str, Any]]:
     """Sites of a gate-level arithmetic cone: partial products and columns. when: "auto" only for a cone without
     word-level arithmetic cells, "on" also beside them, "off" never."""
@@ -290,7 +471,7 @@ def gate_sites(cone: str, module: Optional[str], out_wire: Optional[str], when: 
     return gates.sites(view)
 
 
-ORDER = ("out", "wire", "trunc", "ppg", "loa", "nibble", "gppg", "gcut", "gloa", "gtrunc")
+ORDER = ("out", "wire", "trunc", "csd", "ppg", "ppl", "loa", "lpa", "nibble", "gppg", "gcut", "gloa", "gtrunc")
 
 
 def _per_site(genome: Dict[str, Dict[str, Any]]) -> Dict[str, List[Tuple[str, Dict[str, Any]]]]:
@@ -354,6 +535,14 @@ def apply_genome(module, genome: Dict[str, Dict[str, Any]], out_wire: Optional[s
                 core._apply_trunc(module, cell, kind, k, comp)
             elif op == "loa":
                 cell = _apply_loa(module, cell, k)
+            elif op == "lpa":
+                cell = _apply_lpa(module, cell, k)
+            elif op == "ppl":
+                _apply_ppl(module, cell, k)
+                cell = None
+            elif op == "csd":
+                _apply_csd(module, cell, k)
+                cell = None
             elif op == "nibble":
                 cell = _apply_nibble(module, cell, k)
             elif op == "ppg":

@@ -126,12 +126,14 @@ class JointTechnique(Technique):
     """One gene per Site: which operator (or none), how deep, which correction constant."""
 
     name = "joint"
-    description = ("per site: truncation with correction, lower-part OR adder, carry cut at 4-bit segments "
-                   "or partial-product pruning, and its depth")
+    description = ("per site: truncation with correction, lower-part OR adder, LUT-predicted-carry adder, carry cut "
+                   "at 4-bit segments, partial-product pruning (column or LUT-unit), CSD digit dropping, and its depth")
     FAMILY = {"trunc": "trunc", "wire": "trunc", "out": "trunc", "loa": "loa", "nibble": "nibble", "ppg": "ppg",
-              "gppg": "ppg", "gtrunc": "trunc", "gloa": "loa", "gcut": "nibble"}
+              "gppg": "ppg", "gtrunc": "trunc", "gloa": "loa", "gcut": "nibble",
+              "lpa": "lpa", "ppl": "ppl", "csd": "csd"}
     MAX_OF = {"trunc": "max_k", "wire": "max_k", "out": "max_k", "loa": "max_loa", "nibble": "max_nibble", "ppg": "max_ppg",
-              "gppg": "max_gppg", "gtrunc": "max_gtrunc", "gloa": "max_gloa", "gcut": "max_gcut"}
+              "gppg": "max_gppg", "gtrunc": "max_gtrunc", "gloa": "max_gloa", "gcut": "max_gcut",
+              "lpa": "max_lpa", "ppl": "max_ppl", "csd": "max_csd"}
     MAX_DEPTH = 24
     MAX_PRODUCTS = 1024        # gppg counts partial products, not columns
 
@@ -142,7 +144,7 @@ class JointTechnique(Technique):
         self.cone_v, self.module, self.out_wire = Path(cone_v), module, out_wire
         self.sites = []
         for s in sites:
-            ops = [(op, min(int(s.get(self.MAX_OF[op]) or 0), self.MAX_PRODUCTS if op == "gppg" else self.MAX_DEPTH))
+            ops = [(op, min(int(s.get(self.MAX_OF[op]) or 0), self.MAX_PRODUCTS if op in ("gppg", "ppl") else self.MAX_DEPTH))
                    for op in s.get("ops", [])
                    if op in self.FAMILY and (only is None or self.FAMILY[op] in only)]
             ops = [(op, mk) for op, mk in ops if mk >= 1]
@@ -181,7 +183,7 @@ class JointTechnique(Technique):
             tr = ks.get("trunc", 0)
             if tr and s.get("a") and s.get("b") and not (s["a"]["const"] or s["b"]["const"]):
                 cover = min(tr, s["a"]["eff_width"] - 1, s["b"]["eff_width"] - 1)
-                drop |= {op for op in ("loa", "ppg") if 0 < ks.get(op, 0) <= cover}
+                drop |= {op for op in ("loa", "lpa", "ppg") if 0 < ks.get(op, 0) <= cover}
                 if ks.get("nibble", 0) and (not ks.get("loa", 0) or "loa" in drop) and CUT * ks["nibble"] <= cover:
                     drop.add("nibble")
             gt = ks.get("gtrunc", 0)
