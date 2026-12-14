@@ -608,9 +608,15 @@ def _signals_record(d: "Prepared", m: Optional[Measurement]) -> Dict[str, Dict[s
     return out
 
 
+def _headline(signals) -> str:
+    """Headline point: the first bounded output port, else the first bounded signal."""
+    b = bounded(signals)
+    return next((s.name for s in b if s.kind != "internal"), b[0].name)
+
+
 def _multi_errs(d: "Prepared", per: Dict[str, Dict[str, float]]) -> Dict[str, float]:
     """The first bounded signal's errors under the usual keys, plus every point's and nerr."""
-    first = bounded(d.signals)[0].name
+    first = _headline(d.signals)
     return {**per[first], **flat_errors(per, d.signals)}
 
 
@@ -1461,7 +1467,7 @@ def _heldout_multi(d: Prepared, top_v: Path, sim_out: Any, key: str, cache: Dict
     rounded = {n: {"wce": e["wce"], "med": round(e["med"], 4), "mred_pct": round(e["mred"] * 100.0, 4),
                    "er": round(e["er"], 4)} for n, e in per.items()}
     return {"samples": len(hv), "note": hctx.get("note", ""),
-            "errors": rounded[bounded(d.signals)[0].name], "signals": rounded, "nerr": errs["nerr"],
+            "errors": rounded[_headline(d.signals)], "signals": rounded, "nerr": errs["nerr"],
             "quality": recs, "app": app, "within_limits": not fails, "violations": fails}
 
 
