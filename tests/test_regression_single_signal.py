@@ -23,9 +23,9 @@ def run_brent_kung(out: Path) -> dict:
                     "--no-cache"], cwd=ROOT, env=env, check=True, capture_output=True, timeout=3600)
     r = json.loads(next((out / "rep").rglob("results.json")).read_text())[0]
     front = (r.get("exploration") or {}).get("design_front") or []
-    return {"method": r["method"], "luts": r["approx"]["luts"], "lcs": r["approx"]["logic_cells"],
+    return {"method": r["method"], "luts": r["approx"]["luts"], "carry4": r["approx"]["carry4"],
             "wce": r["errors"]["wce"], "med": r["errors"]["med"],
-            "front": [[p.get("luts"), p.get("lcs"), p.get("wce")] for p in front]}
+            "front": [[p.get("luts"), p.get("carry4"), p.get("wce")] for p in front]}
 
 
 @slow

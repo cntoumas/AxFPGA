@@ -44,8 +44,8 @@ def test_new_goals():
 
 
 def test_lut_goals_share_the_savings_gate():
-    exact = {"total_luts": 10, "estimated_lcs": 12, "dsps": 0, "logic_levels": 3}
-    cand = {"total_luts": 9, "estimated_lcs": 11, "dsps": 0, "logic_levels": 3}
+    exact = {"total_luts": 10, "dsps": 0, "logic_levels": 3}
+    cand = {"total_luts": 9, "dsps": 0, "logic_levels": 3}
     assert all(improves(cand, exact, g) for g in ("lut_wce", "lut_med", "lut_mred"))
 
 

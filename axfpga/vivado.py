@@ -198,7 +198,4 @@ puts "AxFPGA Vivado Batch Run Completed Successfully for {top_module} on {self.p
         if lut6_2_m:
             res["lut6_2_pairs"] = int(lut6_2_m.group(1))
 
-        # Estimated Logic Cells: LUT + 2*CARRY4 + 100*DSP
-        luts = res["slice_luts"] or res["lut_as_logic"]
-        res["estimated_lcs"] = luts + (2 * res["carry4"]) + (100 * res["dsp48e1"])
         return res

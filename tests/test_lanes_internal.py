@@ -147,13 +147,13 @@ def _tools(violations):
     def m(t, k):
         return Measurement({"wce": 20.0, "med": 1.0, "mred": 0.0, "er": 0.1}, {"value": None}, list(violations), [],
                            outputs=[1])
-    return Tools(synth=lambda t, v, j: {"estimated_lcs": 5, "total_luts": 5, "ffs": 0, "dsps": 0, "carry4": 0},
+    return Tools(synth=lambda t, v, j: {"total_luts": 5, "ffs": 0, "dsps": 0, "carry4": 0},
                  control_ok=lambda t: True, measure=m,
                  heldout=lambda t, o, k: ({"violations": ["WCE 30 > 10"]}, None))
 
 
 def test_relaxed_check_records_violations_instead_of_rejecting(tmp_path):
-    exact = {"estimated_lcs": 10, "total_luts": 10, "ffs": 0, "dsps": 0, "carry4": 0}
+    exact = {"total_luts": 10, "ffs": 0, "dsps": 0, "carry4": 0}
     acc = Acceptance(exact, _tools(["WCE 20 > 10"]))
     strict = acc.check(tmp_path / "t.v", "c", "raw", tmp_path, "k")
     assert strict.outcome != PASSED and strict.gate == "quality"

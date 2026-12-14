@@ -18,7 +18,7 @@
     "nullableNumber": { "type": ["number", "null"] },
     "utilization": {
       "type": "object",
-      "required": ["luts", "ffs", "dsps", "brams", "carry4", "logic_cells", "dynamic_power_mw",
+      "required": ["luts", "ffs", "dsps", "brams", "carry4", "dynamic_power_mw",
                    "lut_util_pct", "ff_util_pct", "dsp_util_pct", "bram_util_pct"],
       "properties": {
         "luts": { "type": "integer", "minimum": 0 },
@@ -28,7 +28,7 @@
         "ramb18": { "type": "integer", "minimum": 0 },
         "ramb36": { "type": "integer", "minimum": 0 },
         "carry4": { "type": "integer", "minimum": 0 },
-        "logic_cells": { "type": "integer", "minimum": 0, "description": "LUT + 2 x CARRY4" },
+        "muxf": { "type": "integer", "minimum": 0 },
         "dynamic_power_mw": { "type": "number", "minimum": 0 },
         "lut_util_pct": { "type": "number" },
         "ff_util_pct": { "type": "number" },
@@ -62,10 +62,9 @@
         "search_objectives": { "type": ["array", "null"], "items": { "type": "number" }, "description": "Cone cost, activity power (mW) and logic depth seen by the search." },
         "savings_ok": { "type": "boolean" },
         "err_ok": { "type": "boolean" },
-        "lcs": { "type": "integer" },
         "luts": { "type": "integer" },
-        "cone_lcs": { "type": "integer" },
-        "cone_baseline_lcs": { "type": "integer" },
+        "carry4": { "type": "integer" },
+        "ffs": { "type": "integer" },
         "wce": { "type": ["number", "null"] },
         "med": { "type": ["number", "null"] },
         "mred_pct": { "type": ["number", "null"] },
@@ -170,7 +169,7 @@
         "approx": { "$ref": "#/$defs/utilization" },
         "savings_pct": {
           "type": "object",
-          "required": ["luts", "ffs", "dsps", "brams", "carry4", "logic_cells", "dynamic_power_mw"],
+          "required": ["luts", "ffs", "dsps", "brams", "carry4", "dynamic_power_mw"],
           "additionalProperties": { "type": "number" }
         },
         "errors": {

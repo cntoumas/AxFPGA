@@ -73,7 +73,7 @@ class DesignEvaluator(GoalMixin):
             return dict(hit, cached=True)
         t0 = time.time()
         rows = self._sim(Path(cand_v), "cand")
-        rec: Dict[str, Any] = {"cost": None, "lcs": None, "luts": None, "dsps": None, "carry4": None}
+        rec: Dict[str, Any] = {"cost": None, "luts": None, "dsps": None, "carry4": None}
         if rows is None:
             rec.update(ok=False, feasible=False, errors=None, violation=1e6, violations=["does not simulate"])
         else:
@@ -100,7 +100,7 @@ class DesignEvaluator(GoalMixin):
                                                         dsp_level=self.base.get("dsp_packing") or "full",
                                                         out_mapped_vlog=map_v if want_power else None,
                                                         out_mapped_json=map_j if want_power else None)
-                    rec.update(lcs=c["estimated_lcs"], luts=c["total_luts"], dsps=c["dsps"], carry4=c["carry4"],
+                    rec.update(luts=c["total_luts"], brams=c.get("brams", 0), dsps=c["dsps"], carry4=c["carry4"],
                                ffs=c.get("ffs", 0), cost=cost(c), depth=c.get("logic_levels"), power_mw=None)
                     if want_power:
                         rec["power_mw"] = self._power(map_v, map_j, uid)

@@ -74,12 +74,12 @@ class GoalMixin:
             self.search_limits = dict(self.limits)
 
     def gate(self, rec: Dict[str, Any]) -> None:
-        """Under a *_wce goal, a point worse than the exact design in LC, LUT, DSP or depth is infeasible."""
+        """Under a Pareto goal, a point worse than the exact design in LUT, DSP, BRAM or depth is infeasible."""
         if not self.metric or not rec.get("feasible") or rec.get("cost") is None:
             return
         b = self.base
-        base = self.gate_ref or (figures(b) if "estimated_lcs" in b else {k: b.get(k) for k in ("lcs", "luts", "dsps", "depth")})
-        worse = regressions({k: rec.get(k) for k in ("lcs", "luts", "dsps", "depth")}, base, self.depth_slack)
+        base = self.gate_ref or (figures(b) if "total_luts" in b else {k: b.get(k) for k in ("luts", "dsps", "brams", "depth")})
+        worse = regressions({k: rec.get(k) for k in ("luts", "dsps", "brams", "depth")}, base, self.depth_slack)
         if worse:
             rec.update(feasible=False, violations=list(rec.get("violations") or []) + ["worse than exact: " + ", ".join(worse)])
 
@@ -286,7 +286,7 @@ class ConeEvaluator(GoalMixin):
         return name.lstrip("\\").strip()
 
     def _cost(self, cand_v: Path, tag: str, verify: bool = True) -> Dict[str, Any]:
-        """Logic Cells, logic depth and activity power of one netlist after synth_xilinx."""
+        """LUT, CARRY4, FF, DSP and BRAM counts, logic depth and activity power of one netlist after synth_xilinx."""
         mdir = self.work / "map"
         mdir.mkdir(exist_ok=True)
         uid = hashlib.sha1(f"{tag}{cand_v}{time.time_ns()}{threading.get_ident()}".encode()).hexdigest()[:12]
@@ -301,8 +301,8 @@ class ConeEvaluator(GoalMixin):
                 src, top = Path(cand_v), self.top
             c = self.estimator.evaluate_netlist(src, top_module=top, out_mapped_vlog=map_v, out_mapped_json=map_j,
                                                 verify=verify, dsp_level=self.dsp_level)
-            rec = {"lcs": c["estimated_lcs"], "luts": c["total_luts"], "dsps": c["dsps"], "carry4": c["carry4"],
-                   "ffs": c.get("ffs", 0), "cost": cost(c), "depth": c.get("logic_levels"),
+            rec = {"luts": c["total_luts"], "dsps": c["dsps"], "carry4": c["carry4"], "brams": c.get("brams", 0),
+                   "muxf": c.get("muxf", 0), "ffs": c.get("ffs", 0), "cost": cost(c), "depth": c.get("logic_levels"),
                    "power_mw": None, "synth_s": float(c.get("synth_time_sec") or 0.0), "dsp_packing": c.get("dsp_packing")}
             try:
                 if ctx is not None:
@@ -453,11 +453,11 @@ endmodule
             errs = None if vals is None else error_metrics(self.exact_vals, vals, self.fmt_width)
         if errs is None:
             rec = {"ok": False, "feasible": False, "errors": None, "violation": 1e6, "violations": ["does not simulate"],
-                   "cost": None, "lcs": None, "luts": None, "dsps": None, "carry4": None}
+                   "cost": None, "luts": None, "dsps": None, "carry4": None}
         else:
             msgs, viol = violations(errs, self.search_limits)
             rec = {"ok": True, "feasible": not msgs, "errors": errs, "violation": viol, "violations": msgs,
-                   "cost": None, "lcs": None, "luts": None, "dsps": None, "carry4": None}
+                   "cost": None, "luts": None, "dsps": None, "carry4": None}
             if not msgs or synth_infeasible:
                 try:
                     rec.update(self._cost(Path(cand_v), "cand"))

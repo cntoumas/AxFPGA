@@ -80,7 +80,7 @@ def test_sites_and_operators_match_models(tmp_path):
     add = next(i for i in ids if i.startswith("add@"))
     muls = sorted(i for i in ids if i.startswith("mul@"))
     assert "out@s" in ids and "wire@a" in ids and len(muls) == 2
-    assert ids[add]["ops"] == ["trunc", "loa", "nibble"] and "ppg" in ids[muls[0]]["ops"]
+    assert ids[add]["ops"] == ["trunc", "loa", "lpa", "nibble"] and "ppg" in ids[muls[0]]["ops"]
     genomes = {"loa2": {add: {"op": "loa", "k": 2}}, "nib1": {add: {"op": "nibble", "k": 1}},
                "ppg4": {muls[0]: {"op": "ppg", "k": 4}}, "sppg4": {muls[1]: {"op": "ppg", "k": 4}},
                "wire2": {"wire@a": {"op": "wire", "k": 2, "comp": "mid"}}, "out2": {"out@s": {"op": "out", "k": 2, "comp": "mid"}},
@@ -165,7 +165,7 @@ class _FakeEval:
         err = float(k)
         feas = err <= 4
         return {"ok": True, "feasible": feas, "errors": {"wce": err}, "violation": 0 if feas else err - 4,
-                "violations": [] if feas else ["wce"], "cost": 100 - 5 * k if feas else None, "lcs": None, "luts": None,
+                "violations": [] if feas else ["wce"], "cost": 100 - 5 * k if feas else None, "luts": None,
                 "dsps": 0, "carry4": 0}
 
     def fitness(self, rec):
@@ -210,8 +210,8 @@ def test_search_finds_feasible_optimum_and_is_seeded(tmp_path, algo):
 
 
 class _TradeoffEval(_FakeEval):
-    """LC falls with the depth of sites 0-1, power with the depth of sites 2-3 (and rises with sites 0-1)."""
-    base = {"power_mw": 50.0, "lcs": 100.0, "ffs": 0, "dsps": 0, "cost": 100.0}
+    """LUTs fall with the depth of sites 0-1, power with the depth of sites 2-3 (and rises with sites 0-1)."""
+    base = {"power_mw": 50.0, "luts": 100.0, "carry4": 0, "ffs": 0, "dsps": 0, "cost": 100.0}
 
     def evaluate(self, path):
         g = json.loads(Path(path).read_text())
@@ -220,7 +220,7 @@ class _TradeoffEval(_FakeEval):
         feas = ka + kb <= 6
         lcs = 100 - 4 * ka
         return {"ok": True, "feasible": feas, "errors": {"wce": float(ka + kb)}, "violation": 0 if feas else ka + kb - 6,
-                "violations": [] if feas else ["wce"], "cost": lcs if feas else None, "lcs": lcs, "luts": lcs,
+                "violations": [] if feas else ["wce"], "cost": lcs if feas else None, "luts": lcs, "carry4": 0,
                 "ffs": 0, "dsps": 0, "carry4": 0, "power_mw": 50.0 - 3 * kb + 2 * ka}
 
 
@@ -239,7 +239,7 @@ def test_pmots_archive_is_a_capped_deterministic_front(tmp_path, monkeypatch):
         assert 1 < len(arch) <= 4
         objs = [tuple(r["mo_objectives"]) for r in arch]
         assert not any(all(x <= y for x, y in zip(a, b)) and a != b for a in objs for b in objs)
-        assert s["mo_hypervolume"] > 0 and s["mo_reference"] == [50.0, 100.0, 0.0, 0.0]
+        assert s["mo_hypervolume"] > 0 and s["mo_reference"] == [50.0, 100.0, 0.0, 0.0, 0.0]
         runs.append(sorted(objs))
     assert runs[0] == runs[1]
 
@@ -249,7 +249,7 @@ def test_pmots_finds_both_ends_of_the_tradeoff(tmp_path):
                      sweep=False)
     ex.run()
     objs = [r["mo_objectives"] for r in ex.mo_archive]
-    assert min(o[1] for o in objs) <= 100 - 4 * 6        # all depth on the LC sites
+    assert min(o[1] for o in objs) <= 100 - 4 * 6        # all depth on the LUT sites
     assert min(o[0] for o in objs) <= 50 - 3 * 6         # all depth on the power sites
 
 
@@ -304,7 +304,7 @@ class _ThreeObjectives(_FakeEval):
         feas = err <= 6
         k = {op: sum(v["k"] for v in g.values() if v["op"] == op) for op in ("trunc", "loa", "nibble", "ppg", "out")}
         rec = {"ok": True, "feasible": feas, "errors": {"wce": err}, "violation": 0 if feas else err - 6,
-               "violations": [] if feas else ["wce"], "cost": None, "lcs": None, "luts": None, "dsps": 0, "carry4": 0}
+               "violations": [] if feas else ["wce"], "cost": None, "luts": None, "dsps": 0, "carry4": 0}
         if feas:
             rec.update(cost=100 - 6 * k["trunc"] - 2 * k["out"] - k["loa"] - k["ppg"], power_mw=10 - 1.2 * k["ppg"] - 0.2 * k["trunc"],
                        depth=8 - k["loa"] - 2 * k["nibble"])

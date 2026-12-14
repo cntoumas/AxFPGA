@@ -370,7 +370,7 @@ def export_results(results: List[Dict[str, Any]], out_dir: Path) -> None:
 
     json_path.write_text(json.dumps(results, indent=2, default=lambda o: None if isinstance(o, float) and math.isinf(o) else str(o)))
 
-    res_keys = ["luts", "ffs", "dsps", "brams", "carry4", "logic_cells", "dynamic_power_mw"]
+    res_keys = ["luts", "carry4", "ffs", "muxf", "dsps", "brams", "dynamic_power_mw"]
     headers = ["id", "name", "method", "fell_back", "bound"]
     for k in res_keys:
         headers += [f"exact_{k}", f"approx_{k}", f"saved_{k}_pct"]
@@ -382,7 +382,7 @@ def export_results(results: List[Dict[str, Any]], out_dir: Path) -> None:
         for r in results:
             row = [r["id"], r["name"], r["method"], r["fell_back"], r["bound"]]
             for k in res_keys:
-                row += [r["exact"][k], r["approx"][k], r["savings_pct"][k]]
+                row += [r["exact"].get(k), r["approx"].get(k), r["savings_pct"].get(k)]
             e, a = r["errors"], r["app"]
             row += [result_tier(r).value, e["wce"], e.get("wce_pct"), e.get("out_bits"), e["med"], e["mred_pct"], e["er"], r["formal"]["control_equivalence"], r["formal"]["wce_bound"],
                     a["name"], _fmt(a["value"], 4), a["unit"], a["threshold"], a["pass"]]
@@ -405,7 +405,7 @@ def export_results(results: List[Dict[str, Any]], out_dir: Path) -> None:
         "# AxFPGA AxBench Evaluation: Zybo Z7-10 (xc7z010clg400-1)",
         "",
         f"Synthesis: Yosys `synth_xilinx -family xc7 -flatten -noiopad{'' if dsp_on else ' -nodsp'}` ({dsp_text}). "
-        "Approximation: design-space exploration of the Cone. LC = LUT + 2 x CARRY4. "
+        "Approximation: design-space exploration of the Cone. Area is reported as FPGA resources (LUT, CARRY4, FF, MUXF, DSP, BRAM); LUTs rank the designs. "
         "Utilization % is relative to the xc7z010 (17,600 LUT, 35,200 FF, 80 DSP48E1, 60 BRAM36)"
         + (f"; designs marked [xc7z020] are larger than the xc7z010 and relative to the xc7z020 "
            f"(53,200 LUT, 106,400 FF, 220 DSP48E1, 140 BRAM36): {', '.join(big)}." if big else "."),
@@ -420,14 +420,15 @@ def export_results(results: List[Dict[str, Any]], out_dir: Path) -> None:
         md += [
             f"{h} 1. Utilization: baseline vs approximate",
             "",
-            "| Benchmark | Champion | LUT | FF | DSP | BRAM | CARRY4 | LC | LC saved |",
-            "|:--|:--|--:|--:|--:|--:|--:|--:|--:|",
+            "| Benchmark | Champion | LUT | CARRY4 | FF | MUXF | DSP | BRAM | LUT saved | CARRY4 saved |",
+            "|:--|:--|--:|--:|--:|--:|--:|--:|--:|--:|",
         ]
         for r in results:
             e, a, s = r["exact"], r["approx"], r["savings_pct"]
             cell = lambda k: f"{e[k]} → {a[k]}"
+            mx = lambda u: u.get("muxf", "n/a")       # results written before MUXF was recorded have none
             label = r["name"] + (" [xc7z020]" if r["device"] != FPGA_PART else "")
-            md.append(f"| **{label}** | `{r['method']}` | {cell('luts')} | {cell('ffs')} | {cell('dsps')} | {cell('brams')} | {cell('carry4')} | {cell('logic_cells')} | **{s['logic_cells']:.1f}%** |")
+            md.append(f"| **{label}** | `{r['method']}` | {cell('luts')} | {cell('carry4')} | {cell('ffs')} | {mx(e)} → {mx(a)} | {cell('dsps')} | {cell('brams')} | **{s['luts']:.1f}%** | {s['carry4']:.1f}% |")
         md += ["", "Device utilization % (baseline → approximate):", "",
                "| Benchmark | LUT % | FF % | DSP % | BRAM % |", "|:--|--:|--:|--:|--:|"]
         for r in results:

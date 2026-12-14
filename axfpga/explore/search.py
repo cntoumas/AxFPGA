@@ -1,4 +1,4 @@
-"""Search runner: NSGA-II over (cost, power, depth) and PMOTS over (power, LC, FF, DSP) under the error limits,
+"""Search runner: NSGA-II over (cost, power, depth) and PMOTS over (power, LUT, CARRY4, FF, DSP) under the error limits,
 with single-objective baselines."""
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ PMOTS_NEIGHBOURS = 8                 # neighbours sampled per walker and iterati
 PMOTS_TENURE = 7                     # iterations a moved site stays tabu
 PMOTS_ARCHIVE = 100                  # archive cap, pruned by crowding distance
 PMOTS_STALL = 5                      # iterations without an archive entry before a walker restarts
-MO_OBJECTIVES = ("power_mw", "lcs", "ffs", "dsps")
+MO_OBJECTIVES = ("power_mw", "luts", "carry4", "ffs", "dsps")
 
 
 class _Abort(Exception):
@@ -121,7 +121,7 @@ def hypervolume(front: Sequence[Tuple[Any, ...]], *ref: float) -> float:
 
 
 SLIM_KEYS = ("n", "technique", "genome", "describe", "path", "cost", "power_mw", "depth", "objectives", "mo_objectives",
-             "lcs", "luts", "ffs", "dsps", "carry4", "errors", "feasible")
+             "luts", "ffs", "dsps", "carry4", "errors", "feasible")
 
 
 def front_of(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -183,7 +183,7 @@ class Exploration:
             rec = self.ev.evaluate(paths[name])
         except Exception as exc:
             rec = {"ok": False, "feasible": False, "errors": None, "violation": 1e6, "violations": [str(exc)[:200]],
-                   "cost": None, "lcs": None, "luts": None, "ffs": None, "dsps": None, "carry4": None, "key": None}
+                   "cost": None, "luts": None, "ffs": None, "dsps": None, "carry4": None, "key": None}
             paths = {}
         feasible = bool(rec.get("feasible")) and rec.get("cost") is not None
         row = {"n": n, "phase": phase, "technique": self.tech.name, "genome": genome,
@@ -191,7 +191,7 @@ class Exploration:
                "feasible": bool(rec.get("feasible")), "cost": rec.get("cost"), "power_mw": rec.get("power_mw"),
                "depth": rec.get("depth"), "objectives": list(self._objectives(rec)) if feasible else None,
                "mo_objectives": list(self._mo_objectives(rec)) if feasible else None,
-               "lcs": rec.get("lcs"), "luts": rec.get("luts"), "ffs": rec.get("ffs"), "dsps": rec.get("dsps"),
+               "luts": rec.get("luts"), "ffs": rec.get("ffs"), "dsps": rec.get("dsps"),
                "carry4": rec.get("carry4"),
                "errors": rec.get("errors"), "violation": rec.get("violation"), "violations": rec.get("violations"),
                "fitness": self.ev.fitness(rec), "eval_s": rec.get("eval_s"), "t": round(time.time() - self.t0, 2)}
@@ -212,21 +212,22 @@ class Exploration:
         return tuple(getattr(self.ev, "base_objectives", None) or (float(self.ev.base_cost), 0.0, 0.0))
 
     def _mo_objectives(self, rec: Dict[str, Any]) -> Tuple[float, ...]:
-        """(power, LC, FF, DSP) of a synthesized point; a missing power estimate counts as the exact design's."""
+        """(power, LUT, CARRY4, FF, DSP) of a synthesized point; a missing power estimate counts as the exact design's."""
         base = getattr(self.ev, "base", None) or {}
         power = rec.get("power_mw")
         if power is None:
             power = base.get("power_mw") or 0.0
-        lcs = rec.get("lcs")
-        if lcs is None:
-            lcs = rec.get("estimated_lcs", rec.get("cost") or 0.0)
-        return float(power), float(lcs), float(rec.get("ffs") or 0), float(rec.get("dsps") or 0)
+        luts = rec.get("luts", rec.get("total_luts"))
+        if luts is None:
+            luts = rec.get("cost") or 0.0
+        return (float(power), float(luts), float(rec.get("carry4") or 0), float(rec.get("ffs") or 0),
+                float(rec.get("dsps") or 0))
 
     def _mo_reference(self) -> Tuple[float, ...]:
-        """(power, LC, FF, DSP) of the exact design."""
+        """(power, LUT, CARRY4, FF, DSP) of the exact design."""
         base = getattr(self.ev, "base", None)
         if not isinstance(base, dict):
-            return (0.0, float(self.ev.base_cost), 0.0, 0.0)
+            return (0.0, float(self.ev.base_cost), 0.0, 0.0, 0.0)
         return self._mo_objectives(base)
 
     def _sparse(self, rnd: random.Random) -> Dict[str, Any]:
@@ -429,7 +430,7 @@ class Exploration:
             self.history.append(min(feas) if feas else float("inf"))
 
     def _pmots(self) -> None:
-        """Parallel multi-objective tabu search over (power, LC, FF, DSP).
+        """Parallel multi-objective tabu search over (power, LUT, CARRY4, FF, DSP).
 
         PMOTS_WALKERS walkers share one Pareto archive; each keeps its own tabu list on the sites it moved. Every
         iteration each walker samples one-site neighbours (depth +/-1, site on/off, operator, correction) and all
@@ -756,12 +757,12 @@ class Exploration:
             if ok:
                 p = max(ok, key=lambda p: (p["saved"], -p["k"]))
                 frac = (p["error"] / limit) if (limit and p["error"] is not None) else None
-                # LC saved per percent of the error budget used (floor 0.1 %: error-free rewrites stay finite)
+                # LUTs saved per percent of the error budget used (floor 0.1 %: error-free rewrites stay finite)
                 eff = p["saved"] / max(100.0 * frac, 0.1) if frac is not None else p["saved"]
             used = [r["genome"][sid]["k"] for r in top if sid in r["genome"]]
             rows.append({"site": sid, "op": gene["op"], "kind": gene.get("kind"), "max_k": gene["max_k"],
                          "sweep": per,
-                         "lc_saved_per_k": (max(p["saved"] / p["k"] for p in ok) if ok else None),
+                         "luts_saved_per_k": (max(p["saved"] / p["k"] for p in ok) if ok else None),
                          "error_per_k": (min(p["error"] / p["k"] for p in per if p["error"] is not None) if any(p["error"] is not None for p in per) else None),
                          "efficiency": eff,
                          "in_top_pct": round(100.0 * len(used) / len(top), 1) if top else 0.0,
@@ -772,7 +773,7 @@ class Exploration:
         if best:
             chosen = [r for r in rows if r["k_in_best"]]
             for r in chosen[:6]:
-                why.append(f"{r['site']} (k={r['k_in_best']}): saves {r['lc_saved_per_k'] or 0:.1f} LC per bit alone, "
+                why.append(f"{r['site']} (k={r['k_in_best']}): saves {r['luts_saved_per_k'] or 0:.1f} LUTs per bit alone, "
                            f"adds {r['error_per_k'] or 0:.3g} {self.primary.upper()} per bit; in {r['in_top_pct']}% of the best 10% genomes")
         return {"primary": self.primary, "limit": limit, "base_cost": base, "sites": rows, "why": why}
 

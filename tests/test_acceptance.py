@@ -5,11 +5,11 @@ import pytest
 
 from axfpga.acceptance import ACCEPTED, PASSED, REJECTED, Acceptance, Measurement, Tools, cost, saves
 
-EXACT = {"estimated_lcs": 100, "total_luts": 80, "dsps": 2}
+EXACT = {"total_luts": 80, "carry4": 10, "ffs": 20, "dsps": 2, "brams": 1}
 
 
-def _res(lcs=90, luts=70, dsps=2):
-    return {"estimated_lcs": lcs, "total_luts": luts, "dsps": dsps}
+def _res(luts=70, dsps=2, brams=1, carry4=10):
+    return {"total_luts": luts, "carry4": carry4, "ffs": 20, "dsps": dsps, "brams": brams}
 
 
 def _tools(calls, res=None, control=True, violations=(), heldout=(), proof=("PROVEN", "PROVEN")):
@@ -42,17 +42,17 @@ def _check(tmp_path, **kw):
     return acc, acc.check(Path("top.v"), "cand", "raw", tmp_path, "k"), calls
 
 
-def test_cost_weights_dsp_blocks():
-    assert cost(_res(32, 0, 26)) < cost(_res(1229, 1200, 0))
+def test_cost_is_the_lut_count():
+    assert cost(_res(70)) == 70 and cost(_res(70, dsps=0, carry4=99)) == 70
 
 
 @pytest.mark.parametrize("res, ok", [
-    (_res(90, 70, 2), True),            # fewer Logic Cells
-    (_res(100, 79, 2), True),           # fewer LUTs at the same Logic Cells
-    (_res(100, 80, 2), False),          # nothing saved
-    (_res(110, 90, 1), True),           # one DSP block traded for 10 Logic Cells
-    (_res(130, 110, 1), False),         # ... but not for 30
-    (_res(10, 10, 3), False),           # more DSP blocks is never a saving
+    (_res(70), True),                   # fewer LUTs
+    (_res(79, carry4=14), True),        # fewer LUTs; CARRY4 are reported, not traded against LUTs
+    (_res(80), False),                  # nothing saved
+    (_res(90, dsps=1), False),          # a DSP block is not traded for LUTs
+    (_res(10, dsps=3), False),          # more DSP blocks is never a saving
+    (_res(10, brams=2), False),         # nor more block RAMs
 ])
 def test_savings_rule(res, ok):
     assert saves(res, EXACT) is ok
@@ -66,13 +66,13 @@ def test_all_gates_pass_in_order(tmp_path):
 
 
 def test_no_savings_stops_before_simulation(tmp_path):
-    _, a, calls = _check(tmp_path, res=_res(100, 80, 2))
+    _, a, calls = _check(tmp_path, res=_res(80))
     assert (a.outcome, a.gate, calls) == (REJECTED, "savings", ["synth"])
     assert a.reason.startswith("no top-level savings")
 
 
 def test_more_dsp_blocks_is_a_savings_reject(tmp_path):
-    _, a, _ = _check(tmp_path, res=_res(10, 10, 3))
+    _, a, _ = _check(tmp_path, res=_res(10, dsps=3))
     assert a.gate == "savings" and a.reason.startswith("uses more DSP blocks")
 
 
@@ -160,11 +160,11 @@ def test_walk_stops_after_the_allowed_tries(tmp_path):
 
 
 @pytest.mark.parametrize("goal, res, ok", [
-    ("timing", {"estimated_lcs": 100, "total_luts": 80, "dsps": 2, "logic_levels": 5}, True),     # shallower, same area
-    ("timing", {"estimated_lcs": 101, "total_luts": 80, "dsps": 2, "logic_levels": 3}, False),    # never at more area
-    ("timing", {"estimated_lcs": 100, "total_luts": 80, "dsps": 2, "logic_levels": 9}, False),
-    ("power", {"estimated_lcs": 100, "total_luts": 80, "dsps": 2, "logic_levels": 9}, True),
-    ("area", {"estimated_lcs": 100, "total_luts": 80, "dsps": 2, "logic_levels": 5}, False),
+    ("timing", dict(_res(80), logic_levels=5), True),     # shallower, same area
+    ("timing", dict(_res(81), logic_levels=3), False),    # never at more area
+    ("timing", dict(_res(80), logic_levels=9), False),
+    ("power", dict(_res(80), logic_levels=9), True),
+    ("area", dict(_res(80), logic_levels=5), False),
 ])
 def test_first_gate_follows_the_goal(goal, res, ok):
     from axfpga.acceptance import improves

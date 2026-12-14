@@ -85,7 +85,7 @@ def test_stacked_genes_and_canonical(adder, tmp_path):
     _, v, sid = adder
     sites = _sites(v, "ad", "y")
     t = JointTechnique(sites, v, "ad", "y", stack=True)
-    assert {g["site"] for g in t.genes if g["base"] == sid} == {f"{sid}{STACK}{op}" for op in ("trunc", "loa", "nibble")}
+    assert {g["site"] for g in t.genes if g["base"] == sid} == {f"{sid}{STACK}{op}" for op in ("trunc", "loa", "lpa", "nibble")}
     assert all("ops" not in g for g in t.genes)
     g = {f"{sid}{STACK}trunc": {"op": "trunc", "k": 3, "comp": "zero"},
          f"{sid}{STACK}loa": {"op": "loa", "k": 2, "comp": "zero"},

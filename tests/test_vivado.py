@@ -57,5 +57,5 @@ def test_vivado_report_parsing():
         assert metrics["carry4"] == 12
         assert metrics["dsp48e1"] == 2
         # Estimated logic cells = 142 + 2*12 + 100*2 = 142 + 24 + 200 = 366
-        assert metrics["estimated_lcs"] == 366
+        assert "estimated_lcs" not in metrics
 

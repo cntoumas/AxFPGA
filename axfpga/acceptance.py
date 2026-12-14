@@ -11,33 +11,31 @@ from axfpga.config import PARETO_GOALS, goal_cost
 
 logger = logging.getLogger("axfpga.acceptance")
 
-DSP_LC_WEIGHT = 20
 GATES = ("savings", "control", "quality", "held-out", "netlist", "proof")
 PASSED, ACCEPTED, REJECTED = "passed checks", "accepted", "rejected"
 
 
 def cost(res: Dict[str, Any]) -> int:
-    """Logic Cells plus weighted DSP blocks."""
-    return int(res["estimated_lcs"]) + DSP_LC_WEIGHT * int(res["dsps"])
+    """The area figure: LUTs. Other resources are never folded in; DSP and BRAM may not grow (see saves)."""
+    return int(res["total_luts"])
 
 
 def saves(res: Dict[str, Any], exact: Dict[str, Any]) -> bool:
-    """Lower cost, or fewer LUTs at no more Logic Cells; never with more DSP blocks."""
-    if res["dsps"] > exact["dsps"]:
+    """Fewer LUTs, or as many LUTs and fewer CARRY4; never more DSP blocks or block RAMs."""
+    if res["dsps"] > exact["dsps"] or res.get("brams", 0) > exact.get("brams", 0):
         return False
-    return cost(res) < cost(exact) or (res["estimated_lcs"] <= exact["estimated_lcs"]
-                                       and res["total_luts"] < exact["total_luts"])
+    return (res["total_luts"], res.get("carry4", 0)) < (exact["total_luts"], exact.get("carry4", 0))
 
 
 def figures(res: Dict[str, Any]) -> Dict[str, Any]:
-    """LC, LUT, DSP and logic depth of a whole-design synthesis result."""
-    return {"lcs": res["estimated_lcs"], "luts": res["total_luts"], "dsps": res["dsps"], "depth": res.get("logic_levels")}
+    """LUT, DSP, BRAM and logic depth of a whole-design synthesis result."""
+    return {"luts": res["total_luts"], "dsps": res["dsps"], "brams": res.get("brams", 0), "depth": res.get("logic_levels")}
 
 
 def regressions(cand: Dict[str, Any], exact: Dict[str, Any], depth_slack: int = 0) -> List[str]:
     """Figures of ``cand`` worse than ``exact`` (both as ``figures``); an unknown depth is not compared."""
-    out = [f"{name} {exact[k]}->{cand[k]}" for k, name in (("dsps", "DSP"), ("lcs", "LC"), ("luts", "LUT"))
-           if cand[k] > exact[k]]
+    out = [f"{name} {exact[k]}->{cand[k]}" for k, name in (("dsps", "DSP"), ("brams", "BRAM"), ("luts", "LUT"))
+           if cand.get(k) is not None and exact.get(k) is not None and cand[k] > exact[k]]
     d, de = cand.get("depth"), exact.get("depth")
     if d is not None and de is not None and d > de + depth_slack:
         out.append(f"logic depth {de}->{d}")
@@ -45,7 +43,7 @@ def regressions(cand: Dict[str, Any], exact: Dict[str, Any], depth_slack: int = 
 
 
 def improves(res: Dict[str, Any], exact: Dict[str, Any], goal: str = "area", depth_slack: int = 0) -> bool:
-    """The first gate: area must be saved; the *_wce goals also keep LC, LUT, DSP and depth no worse."""
+    """The first gate: area must be saved; the Pareto goals also keep LUT, DSP, BRAM and depth no worse."""
     if goal == "area":
         return saves(res, exact)
     if goal_cost(goal) == "luts":
@@ -70,8 +68,8 @@ def no_savings_reason(res: Dict[str, Any], exact: Dict[str, Any], goal: str = "a
     dsp = f", DSP {exact['dsps']}->{res['dsps']}" if exact["dsps"] or res["dsps"] else ""
     if exact.get("power_mw") is not None:
         dsp += f", power {exact['power_mw']:.4f}->{res.get('power_mw')} mW"
-    return (f"no top-level savings (LC {exact['estimated_lcs']}->{res['estimated_lcs']}, "
-            f"LUT {exact['total_luts']}->{res['total_luts']}){dsp}")
+    return (f"no top-level savings (LUT {exact['total_luts']}->{res['total_luts']}, "
+            f"CARRY4 {exact['carry4']}->{res['carry4']}, FF {exact['ffs']}->{res['ffs']}){dsp}")
 
 
 @dataclass
@@ -136,7 +134,7 @@ class Attempt:
         if self.outcome == REJECTED:
             rec.update(gate=self.gate, reason=self.reason)
         if self.res is not None:
-            rec.update(lcs=self.res["estimated_lcs"], luts=self.res["total_luts"], savings_ok=self.savings_ok)
+            rec.update(luts=self.res["total_luts"], carry4=self.res["carry4"], ffs=self.res["ffs"], savings_ok=self.savings_ok)
             if self.res.get("power_mw") is not None:
                 rec["power_mw"] = self.res["power_mw"]
         if self.err_ok is not None:

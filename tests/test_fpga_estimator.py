@@ -47,7 +47,7 @@ def test_fpga_estimator_evaluation(sample_adder_vlog: Path, tmp_path: Path):
     assert res["device"] == "xc7a35t"
     assert res["carry4"] > 0  # 16-bit add should infer CARRY4
     assert res["total_luts"] >= 0
-    assert res["estimated_lcs"] > 0
+    assert "estimated_lcs" not in res and res["total_luts"] > 0
     assert res["lut_utilization_pct"] < 1.0  # tiny design on Artix-7
     assert out_v.exists()
 
@@ -64,8 +64,8 @@ def test_fpga_estimator_comparison(sample_adder_vlog: Path, sample_approx_adder_
     assert "exact" in cmp_res
     assert "approx" in cmp_res
     # Truncated adder should use fewer or equal carry/LCs
-    assert cmp_res["lcs_saved"] >= 0
-    assert cmp_res["lc_reduction_pct"] >= 0.0
+    assert cmp_res["luts_saved"] >= 0
+    assert cmp_res["lut_reduction_pct"] >= 0.0
 
 
 def test_lut6_2_cells_are_counted_as_luts(tmp_path: Path):

@@ -376,7 +376,7 @@ def _util(res: Dict[str, Any], power: Dict[str, Any]) -> Dict[str, Any]:
         "ramb36": res.get("ramb36", 0),
         "ramb18": res.get("ramb18", 0),
         "carry4": res["carry4"],
-        "logic_cells": res["estimated_lcs"],
+        "muxf": res.get("muxf", 0),
         "lut_util_pct": res["lut_utilization_pct"],
         "ff_util_pct": res["ff_utilization_pct"],
         "dsp_util_pct": res.get("dsp_utilization_pct", 0.0),
@@ -539,8 +539,8 @@ def _prepare(spec: DesignSpec, estimator: FpgaEstimator, cfg: RunConfig, work_di
     exact_res = f_synth.result()
     exact_sim = f_sim.result() if f_sim else exact_reference()
     pre.shutdown()
-    logger.info("Exact: LUT=%d FF=%d DSP=%d BRAM=%d CARRY4=%d LC=%d", exact_res["total_luts"], exact_res["ffs"],
-                exact_res["dsps"], exact_res["brams"], exact_res["carry4"], exact_res["estimated_lcs"])
+    logger.info("Exact: LUT=%d CARRY4=%d FF=%d MUXF=%d DSP=%d BRAM=%d", exact_res["total_luts"], exact_res["carry4"],
+                exact_res["ffs"], exact_res.get("muxf", 0), exact_res["dsps"], exact_res["brams"])
     return Prepared(spec=spec, bench=bench, work=work, app_dir=app_dir, part=part, exact_top_v=exact_top_v,
                     exact_map_v=exact_map_v, exact_map_j=exact_map_j, exact_res=exact_res,
                     annotated_files=annotated_files, cone_v=cone_v, shell_v=shell_v,
@@ -806,7 +806,8 @@ def _report(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig, accepted: Opt
         errs = {"wce": 0.0, "med": 0.0, "mred": 0.0, "er": 0.0}
         app = ev.app_metrics(d.spec.id, d.vectors, exact_out, exact_out, relax_wire=wire, skip=d.skip)
         formal_ctrl = formal_wce = "N/A (exact design kept)"
-        _, q_recs = d.quality.evaluate(ev.error_stats(d.spec.id, exact_out, exact_out, wire, d.skip), None, app)
+        key = wire if not exact_out or wire in exact_out[0] else port_name(wire)     # an internal wire: its exposed port
+        _, q_recs = d.quality.evaluate(ev.error_stats(d.spec.id, exact_out, exact_out, key, d.skip), None, app)
         heldout, heldout_reason, approx_out = None, "exact design kept; nothing to evaluate", exact_out
     else:
         m = accepted.measured
@@ -820,8 +821,8 @@ def _report(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig, accepted: Opt
         method = accepted.candidate + (f" [{accepted.variant}]" if accepted.variant in cfg.cone_variants else "")
         formal_ctrl, formal_wce = accepted.formal_control, accepted.formal_wce
         heldout, heldout_reason, approx_out = accepted.heldout, accepted.heldout_reason, m.outputs or exact_out
-        logger.info("  ACCEPTED %s: LC %d -> %d | WCE=%g MED=%.3f MRED=%.4f%% | %s=%s | formal %s/%s", accepted.candidate,
-                    d.exact_res["estimated_lcs"], approx_res["estimated_lcs"], errs["wce"], errs["med"],
+        logger.info("  ACCEPTED %s: LUT %d -> %d, CARRY4 %d -> %d | WCE=%g MED=%.3f MRED=%.4f%% | %s=%s | formal %s/%s", accepted.candidate,
+                    d.exact_res["total_luts"], approx_res["total_luts"], d.exact_res["carry4"], approx_res["carry4"], errs["wce"], errs["med"],
                     errs["mred"] * 100, app["name"], fmt(app["value"], 3), formal_ctrl, formal_wce)
     for s, dst in zip(src, (final_top_v, approx_map_v, approx_map_j)):
         shutil.copy(s, dst)
@@ -882,7 +883,7 @@ def _report(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig, accepted: Opt
         "bound": bench["bound"],
         "exact": eu,
         "approx": au,
-        "savings_pct": {k: _pct_saved(eu[k], au[k]) for k in ("luts", "ffs", "dsps", "brams", "carry4", "logic_cells", "dynamic_power_mw")},
+        "savings_pct": {k: _pct_saved(eu[k], au[k]) for k in ("luts", "carry4", "ffs", "muxf", "dsps", "brams", "dynamic_power_mw")},
         "errors": {
             "wce": errs["wce"],
             "med": round(errs["med"], 4),
@@ -1105,7 +1106,7 @@ def _design_front(d: Prepared, fronts: List[Tuple[Dict[str, Any], List[Dict[str,
                 rec["signals"] = {k: {"wce": v["wce"], "med": round(v["med"], 4)} for k, v in m.per_point.items()}
             e = d.exact_res
             rec.update(luts=res["total_luts"], ffs=res["ffs"], dsps=res["dsps"], carry4=res["carry4"],
-                       lcs=res["estimated_lcs"], saved_luts_pct=_pct_saved(e["total_luts"], res["total_luts"]),
+                       muxf=res.get("muxf", 0), brams=res.get("brams", 0), saved_luts_pct=_pct_saved(e["total_luts"], res["total_luts"]),
                        wce=m.errs["wce"], med=m.errs["med"], mred_pct=m.errs["mred"] * 100.0,
                        wce_pct=round(100.0 * m.errs["wce"] / ((1 << out_bits) - 1), 6) if out_bits else None,
                        app_value=m.app["value"], meets_limits=not m.violations, violations=m.violations[:3])
@@ -1269,7 +1270,7 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
     winners: List[Attempt] = []
     for (s, rows), (a, w) in zip(pools, results):
         s["synthesized"] = None if a is None else {
-            "candidate": a.candidate, "lcs": a.res["estimated_lcs"], "luts": a.res["total_luts"], "ffs": a.res["ffs"],
+            "candidate": a.candidate, "luts": a.res["total_luts"], "ffs": a.res["ffs"],
             "dsps": a.res["dsps"], "carry4": a.res["carry4"], "cost": a.cost, "depth": a.res.get("logic_levels"),
             "power_mw": a.res.get("power_mw"),
             "wce": a.measured.errs["wce"], "med": a.measured.errs["med"], "mred_pct": a.measured.errs["mred"] * 100.0,
@@ -1313,7 +1314,7 @@ def _front_with_champion(info: Dict[str, Any], a: Attempt, d: Prepared, e: Dict[
     out_bits = dict(d.ports["outputs"]).get(d.bench["relax_wire"])
     rec = {"technique": a.info.get("technique"), "describe": a.candidate[:200], "variant": a.variant, "accepted": True,
            "luts": res["total_luts"], "ffs": res["ffs"], "dsps": res["dsps"], "carry4": res["carry4"],
-           "lcs": res["estimated_lcs"], "depth": res.get("logic_levels"), "saved_luts_pct": _pct_saved(e["total_luts"], res["total_luts"]),
+           "muxf": res.get("muxf", 0), "brams": res.get("brams", 0), "depth": res.get("logic_levels"), "saved_luts_pct": _pct_saved(e["total_luts"], res["total_luts"]),
            "wce": errs["wce"], "med": errs["med"], "mred_pct": errs["mred"] * 100.0,
            "wce_pct": round(100.0 * errs["wce"] / ((1 << out_bits) - 1), 6) if out_bits else None,
            "app_value": a.measured.app["value"], "meets_limits": not a.measured.violations,
@@ -1324,7 +1325,7 @@ def _front_with_champion(info: Dict[str, Any], a: Attempt, d: Prepared, e: Dict[
         rec.update(power_mw=res["power_mw"], saved_power_pct=_pct_saved(e["power_mw"], res["power_mw"]))
     if per:
         rec["signals"] = {k: {"wce": v["wce"], "med": round(v["med"], 4)} for k, v in per.items()}
-    same = [r for r in front if r.get("luts") == rec["luts"] and r.get("wce") == rec["wce"] and r.get("lcs") == rec["lcs"]]
+    same = [r for r in front if r.get("luts") == rec["luts"] and r.get("wce") == rec["wce"] and r.get("carry4") == rec["carry4"]]
     if same:
         same[0]["accepted"] = True
         return

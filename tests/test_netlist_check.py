@@ -58,7 +58,7 @@ def test_errors_exhaustive_and_sampled(nets):
 
 
 def _tools(netcheck):
-    return Tools(synth=lambda t, v, j: {"estimated_lcs": 5, "total_luts": 5, "dsps": 0},
+    return Tools(synth=lambda t, v, j: {"total_luts": 5, "carry4": 0, "ffs": 0, "dsps": 0},
                  control_ok=lambda t: True,
                  measure=lambda t, k: Measurement({"wce": 2.0, "med": 1.0, "mred": 0.0}, {"value": 0.0}, [], [], outputs=[1]),
                  heldout=lambda t, o, k: ({"violations": []}, None), netcheck=netcheck)
@@ -66,13 +66,13 @@ def _tools(netcheck):
 
 def test_gate_rejects_a_sampled_pass_the_netlist_check_fails(tmp_path):
     nc = {"check": "exhaustive 2^22", "errors": {"O": {"wce": 4.0}}, "violations": ["WCE 4 > 3"], "ratio": 0.75}
-    acc = Acceptance({"estimated_lcs": 10, "total_luts": 10, "dsps": 0}, _tools(lambda j: (nc, None)))
+    acc = Acceptance({"total_luts": 10, "carry4": 0, "ffs": 0, "dsps": 0}, _tools(lambda j: (nc, None)))
     a = acc.check(Path("top.v"), "cand", "raw", tmp_path, "k")
     assert a.outcome == REJECTED and a.gate == "netlist" and "exhaustive 2^22" in a.reason
     assert a.info["netlist_ratio"] == 0.75 and a.export()["netlist_check"]["violations"] == ["WCE 4 > 3"]
     over = acc.check(Path("top.v"), "cand", "raw", tmp_path, "k2", relaxed=True)
     assert over.outcome == PASSED and over.info["over_bound"] == ["netlist check: WCE 4 > 3"]
-    skipped = Acceptance({"estimated_lcs": 10, "total_luts": 10, "dsps": 0}, _tools(lambda j: (None, "not run: x")))
+    skipped = Acceptance({"total_luts": 10, "carry4": 0, "ffs": 0, "dsps": 0}, _tools(lambda j: (None, "not run: x")))
     s = skipped.check(Path("top.v"), "cand", "raw", tmp_path, "k3")
     assert s.outcome == PASSED and s.export()["netlist_check"] == "not run: x"
 
@@ -87,7 +87,7 @@ def test_walk_scales_the_error_cap_after_a_netlist_reject(tmp_path):
 
     def check(row, i):
         seen.append(row["errors"]["wce"])
-        a = Acceptance({"estimated_lcs": 10, "total_luts": 10, "dsps": 0}, _tools(
+        a = Acceptance({"total_luts": 10, "carry4": 0, "ffs": 0, "dsps": 0}, _tools(
             lambda j: ({"check": "c", "errors": {}, "violations": ["v"], "ratio": 0.9}, None) if row["errors"]["wce"] > 90
             else ({"check": "c", "errors": {}, "violations": [], "ratio": 1.0}, None)))
         return a.check(Path("t.v"), "c", "raw", tmp_path, f"k{i}")

@@ -18,7 +18,7 @@ Domain terms used across AxFPGA. Code names follow these terms.
 
 **Candidate**: one approximate netlist of a Cone, produced from a Genome or taken from a whole-Cone family.
 
-**Logic Cells (LC)**: the area figure: `LUTs + 2 × CARRY4` after Yosys `synth_xilinx`. The cost adds 20 per DSP block.
+**Area**: FPGA resources counted after Yosys `synth_xilinx`: LUTs, CARRY4, FFs, MUXF, DSP48E1 and BRAM. LUTs are the cost that ranks designs; a candidate may not use more DSP blocks or block RAMs than the exact design. No combined figure is computed.
 
 **Objectives**: what the search minimises for a Candidate that meets the Bound: cost, activity power of the Cone and logic depth.
 

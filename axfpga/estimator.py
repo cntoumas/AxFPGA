@@ -158,24 +158,13 @@ class FpgaEstimator:
         ramb18_count = cells_by_type.get("RAMB18E1", 0)
         bram_count = ramb36_count + ramb18_count
 
-        # Estimated Logic Cells (Xilinx standard formula: LUTs + 2 * CARRY4)
-        m_lc = re.search(r"Estimated number of LCs:\s*(\d+)", proc.stdout)
-        stat_lcs = int(m_lc.group(1)) if m_lc else 0
-        est_lcs = max(total_luts + 2 * carry4_count, stat_lcs)
-
         lut_cap = self.device_capacity["luts"]
         ff_cap = self.device_capacity["ffs"]
 
         # Longest topological path (timing)
         m_ltp = re.search(r"Longest topological path in [^\n]+\(length=(\d+)\)", proc.stdout)
         logic_levels = int(m_ltp.group(1)) if m_ltp else None      # combinational depth, flip-flops excluded
-        crit_delay_ns = round(max(0.2, (logic_levels or 1) * 0.474), 3)
-        fmax_mhz = round(1000.0 / crit_delay_ns, 1) if crit_delay_ns > 0 else 0.0
 
-        # Power estimation on target FPGA (XC7A35T)
-        static_pwr_mw = 68.0
-        dyn_pwr_mw = round(total_luts * 0.25 + carry4_count * 0.15 + ff_count * 0.08 + dsp_count * 4.5 + bram_count * 8.0, 2)
-        total_pwr_mw = round(static_pwr_mw + dyn_pwr_mw, 2)
 
         result = {
             "top_module": top_module,
@@ -190,13 +179,7 @@ class FpgaEstimator:
             "brams": bram_count,
             "ramb36": ramb36_count,
             "ramb18": ramb18_count,
-            "estimated_lcs": est_lcs,
             "logic_levels": logic_levels,
-            "critical_path_delay_ns": crit_delay_ns,
-            "fmax_mhz": fmax_mhz,
-            "static_power_mw": static_pwr_mw,
-            "dynamic_power_mw": dyn_pwr_mw,
-            "total_power_mw": total_pwr_mw,
             "device_capacity": self.device_capacity,
             "lut_utilization_pct": round((total_luts / lut_cap) * 100.0, 3) if lut_cap else 0.0,
             "ff_utilization_pct": round((ff_count / ff_cap) * 100.0, 3) if ff_cap else 0.0,
@@ -274,25 +257,6 @@ class FpgaEstimator:
         carry_saved = base_carry - app_carry
         carry_red_pct = ((carry_saved) / base_carry * 100.0) if base_carry > 0 else 0.0
 
-        base_lcs = exact_res["estimated_lcs"]
-        app_lcs = approx_res["estimated_lcs"]
-        lcs_saved = base_lcs - app_lcs
-        lc_red_pct = ((lcs_saved) / base_lcs * 100.0) if base_lcs > 0 else 0.0
-
-        base_delay = exact_res["critical_path_delay_ns"]
-        app_delay = approx_res["critical_path_delay_ns"]
-        delay_saved_ns = round(base_delay - app_delay, 3)
-        delay_saved_pct = round(((delay_saved_ns) / base_delay * 100.0), 2) if base_delay > 0 else 0.0
-
-        base_dyn_pwr = exact_res["dynamic_power_mw"]
-        app_dyn_pwr = approx_res["dynamic_power_mw"]
-        dyn_pwr_saved = round(base_dyn_pwr - app_dyn_pwr, 2)
-        dyn_pwr_saved_pct = round(((dyn_pwr_saved) / base_dyn_pwr * 100.0), 2) if base_dyn_pwr > 0 else 0.0
-
-        base_tot_pwr = exact_res["total_power_mw"]
-        app_tot_pwr = approx_res["total_power_mw"]
-        tot_pwr_saved = round(base_tot_pwr - app_tot_pwr, 2)
-        tot_pwr_saved_pct = round(((tot_pwr_saved) / base_tot_pwr * 100.0), 2) if base_tot_pwr > 0 else 0.0
 
         return {
             "top_module": top_module,
@@ -304,14 +268,6 @@ class FpgaEstimator:
             "lut_reduction_pct": round(lut_red_pct, 2),
             "carry_saved": carry_saved,
             "carry_reduction_pct": round(carry_red_pct, 2),
-            "lcs_saved": lcs_saved,
-            "lc_reduction_pct": round(lc_red_pct, 2),
-            "delay_saved_ns": delay_saved_ns,
-            "delay_saved_pct": delay_saved_pct,
-            "dynamic_power_saved_mw": dyn_pwr_saved,
-            "dynamic_power_saved_pct": dyn_pwr_saved_pct,
-            "total_power_saved_mw": tot_pwr_saved,
-            "total_power_saved_pct": tot_pwr_saved_pct,
         }
 
     @staticmethod

@@ -72,7 +72,7 @@ def test_probe_round_trip(tmp_path):
 
 
 def test_cone_evaluator_uses_the_probe(tmp_path, monkeypatch):
-    monkeypatch.setattr(ConeEvaluator, "_cost", lambda self, v, tag, **_: {"lcs": 4, "luts": 4, "dsps": 0, "carry4": 0,
+    monkeypatch.setattr(ConeEvaluator, "_cost", lambda self, v, tag, **_: {"luts": 4, "dsps": 0, "carry4": 0,
                                                                      "cost": 4, "depth": 1, "power_mw": 1.0})
     (tmp_path / "cone.v").write_text(CONE)
     (tmp_path / "lo.v").write_text(CONE.replace("assign lo = m[3:0];", "assign lo = {m[3:1], 1'b0};"))
@@ -107,7 +107,7 @@ def test_search_cost_checks_dsp_mappings(tmp_path):
     class Est(_Estimator):
         def evaluate_netlist(self, netlist, top_module=None, verify=True, dsp_level="full", **_):
             calls.append((verify, dsp_level))
-            return {"estimated_lcs": 4, "total_luts": 4, "dsps": 1, "carry4": 0, "logic_levels": 1,
+            return {"total_luts": 4, "dsps": 1, "carry4": 0, "logic_levels": 1,
                     "synth_time_sec": 0.1, "dsp_packing": "multonly"}
 
     ev = ConeEvaluator(tmp_path / "cone.v", None, tmp_path / "ev", Est(), {"wce": 0.0}, probe=_probe(tmp_path))

@@ -23,4 +23,4 @@ def test_rgb2ycbcr_all_three_signals(tmp_path):
     assert all(s["med"] <= s["bound"] and s["pass"] for s in r["signals"].values())
     meta = json.loads((tmp_path / "out" / "work" / "cone_meta.json").read_text())
     assert len(meta["cones"]) == 1 and meta["parts"] == 3
-    assert not r["fell_back"] and r["approx"]["logic_cells"] < r["exact"]["logic_cells"]
+    assert not r["fell_back"] and r["approx"]["luts"] < r["exact"]["luts"]

@@ -66,7 +66,7 @@ def candidates(mac_run: Path) -> List[Dict[str, Any]]:
 
 def util(res: Dict[str, Any]) -> Dict[str, Any]:
     return {k: res.get(src) for k, src in (("luts", "total_luts"), ("carry4", "carry4"), ("muxf", "muxf"),
-                                           ("ffs", "ffs"), ("dsps", "dsps"), ("lcs", "estimated_lcs"))}
+                                           ("ffs", "ffs"), ("dsps", "dsps"), ("brams", "brams"))}
 
 
 def main() -> None:
@@ -110,7 +110,7 @@ def main() -> None:
     with ThreadPoolExecutor(max(1, args.jobs)) as pool:
         rows = list(pool.map(one, enumerate(cands)))
     ok = [r for r in rows if r.get("meets") and r.get("design")]
-    best = min(ok, key=lambda r: (r["design"]["lcs"], r["design"]["luts"])) if ok else None
+    best = min(ok, key=lambda r: (r["design"]["luts"], r["design"]["carry4"])) if ok else None
     summary = {"benchmark": args.benchmark, "mac_run": str(args.mac_run), "limits": d.quality and str(d.quality),
                "exact": util(d.exact_res), "champion": rows[0], "best_meeting_limits": best, "rows": rows}
     (args.out / "koios_mac.json").write_text(json.dumps(summary, indent=2, default=str))
