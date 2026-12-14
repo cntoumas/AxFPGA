@@ -82,20 +82,21 @@ def _quality(lane_bits: int) -> str:
 
 
 # In-design sites (KOIOS_SITES): each relaxed in every MAC, with its own limits measured on the wire.
-# The multiplier output tolerates more (one product, errors spread over the dot product); the accumulator is
+# The multiplier sites carry only a WCE cap (their MRED limit rejected points the output limits allow);
+# the multiplier output tolerates more (one product, errors spread over the dot product); the accumulator is
 # stricter (its error is fed back every cycle and reaches the output undiluted).
 # Operand ranges of the stimuli: conv products <= 127 x 63 = 8001, 4-term sums <= 32004;
 # tpu products <= 7 x 3 = 21, 16-term sums <= 336 (the 8-bit output saturates at 127).
 SITES = {
     "koios_conv_layer": {
-        "balanced": ["seq_mac.mul_out|wce<=1024; mred<=8%", "seq_mac.add_out|wce<=256; mred<=3%"],
-        "mul": ["seq_mac.mul_out|wce<=1024; mred<=8%"],
-        "loose": ["seq_mac.mul_out|wce<=2048; mred<=12%", "seq_mac.add_out|wce<=1024; mred<=6%"],
+        "balanced": ["seq_mac.mul_out|wce<=1024", "seq_mac.add_out|wce<=256; mred<=3%"],
+        "mul": ["seq_mac.mul_out|wce<=1024"],
+        "loose": ["seq_mac.mul_out|wce<=2048", "seq_mac.add_out|wce<=1024; mred<=6%"],
     },
     "koios_tpu_small_os": {
-        "balanced": ["seq_mac.mul_out_temp|wce<=4; mred<=10%", "seq_mac.add_out|wce<=4; mred<=3%"],
-        "mul": ["seq_mac.mul_out_temp|wce<=4; mred<=10%"],
-        "loose": ["seq_mac.mul_out_temp|wce<=8; mred<=15%", "seq_mac.add_out|wce<=8; mred<=6%"],
+        "balanced": ["seq_mac.mul_out_temp|wce<=4", "seq_mac.add_out|wce<=4; mred<=3%"],
+        "mul": ["seq_mac.mul_out_temp|wce<=4"],
+        "loose": ["seq_mac.mul_out_temp|wce<=8", "seq_mac.add_out|wce<=8; mred<=6%"],
     },
 }
 SITES_PROFILE = os.environ.get("KOIOS_SITES", "").strip()   # empty: the legacy unbounded relax_internal regions
