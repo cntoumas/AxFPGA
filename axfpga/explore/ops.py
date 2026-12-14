@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -512,7 +513,7 @@ def apply_genome(module, genome: Dict[str, Dict[str, Any]], out_wire: Optional[s
     """Apply a genome in place (genes with k = 0 are skipped); returns the applied genes. The operators of one site
     apply in ORDER, each to what the one before left: truncation keeps the cell, a lower-part OR hands its upper
     adder to the carry cut."""
-    per = _per_site(genome)
+    per = _per_site(untie(genome))
     done = _apply_gates(design, module, per)
     cells = {sid: (cell, kind) for sid, cell, kind in core._site_cells(module)}
     for sid in sorted(per):
@@ -554,6 +555,55 @@ def apply_genome(module, genome: Dict[str, Dict[str, Any]], out_wire: Optional[s
     return done
 
 
+TIE_SEP = "+"
+
+
+def tie_key(site_id: str) -> str:
+    """Class of a site: copies of one RTL operation (a "#n" suffix) and wires of sibling instances
+    (an index in a hierarchy segment, e.g. pe01 or gen[3]) share a class."""
+    sid = re.sub(r"#\d+$", "", site_id)
+    kind, _, rest = sid.partition("@")
+    if kind != "wire":
+        return sid
+    segs = rest.split(".")
+    segs = [re.sub(r"\d+", "*", x) if i < len(segs) - 1 else x for i, x in enumerate(segs)]
+    return f"{kind}@" + ".".join(segs)
+
+
+def tie_sites(sites: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Merge the sites of a class into one site whose gene drives every member (the most restrictive depths kept)."""
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for s in sites:
+        key = s["id"] if s["kind"] in ("out",) or s["id"].startswith("gate@") else tie_key(s["id"])
+        groups.setdefault(key, []).append(s)
+    out = []
+    for key, mem in groups.items():
+        if len(mem) == 1:
+            out.append(mem[0])
+            continue
+        t = dict(mem[0], id=TIE_SEP.join(m["id"] for m in mem), members=[m["id"] for m in mem], tie=key)
+        t["ops"] = [o for o in mem[0]["ops"] if all(o in m["ops"] for m in mem)]
+        for k in [k for k in t if k.startswith("max_")]:
+            t[k] = min(int(m.get(k, 0)) for m in mem)
+        t["weight"] = sum(m.get("weight", 1) for m in mem)
+        out.append(t)
+    return out
+
+
+def tie_enabled() -> bool:
+    return os.environ.get("AXFPGA_TIE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def untie(genome: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """A gene on a tied site (ids joined by TIE_SEP) becomes one gene per member."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for key, g in genome.items():
+        sid, sep, op = key.partition(STACK)
+        for m in sid.split(TIE_SEP):
+            out[m + sep + op] = g
+    return out
+
+
 def run_batch(spec: Dict[str, Any]) -> Dict[str, Any]:
     """spec: {"cone", "module"?, "out_wire"?, "list_sites"?, "genomes": {name: genome}, "out_dir"}."""
     result: Dict[str, Any] = {"sites": [], "written": {}, "errors": {}}
@@ -561,6 +611,8 @@ def run_batch(spec: Dict[str, Any]) -> Dict[str, Any]:
         _, m = core.load(spec["cone"], spec.get("module"))
         result["sites"] = list_sites(m, spec.get("out_wire"), int(spec.get("max_wire_sites", MAX_WIRE_SITES)))
         result["sites"] += gate_sites(spec["cone"], spec.get("module"), spec.get("out_wire"), spec.get("gate_sites", "auto"))
+        if tie_enabled():
+            result["sites"] = tie_sites(result["sites"])
     for name, genome in spec.get("genomes", {}).items():
         try:
             d, m = core.load(spec["cone"], spec.get("module"))
