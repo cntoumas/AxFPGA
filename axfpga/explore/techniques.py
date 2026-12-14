@@ -130,10 +130,10 @@ class JointTechnique(Technique):
                    "at 4-bit segments, partial-product pruning (column or LUT-unit), CSD digit dropping, and its depth")
     FAMILY = {"trunc": "trunc", "wire": "trunc", "out": "trunc", "loa": "loa", "nibble": "nibble", "ppg": "ppg",
               "gppg": "ppg", "gtrunc": "trunc", "gloa": "loa", "gcut": "nibble",
-              "lpa": "lpa", "ppl": "ppl", "csd": "csd"}
+              "lpa": "lpa", "ppl": "ppl", "csd": "csd", "msb": "msb", "lir": "lir"}
     MAX_OF = {"trunc": "max_k", "wire": "max_k", "out": "max_k", "loa": "max_loa", "nibble": "max_nibble", "ppg": "max_ppg",
               "gppg": "max_gppg", "gtrunc": "max_gtrunc", "gloa": "max_gloa", "gcut": "max_gcut",
-              "lpa": "max_lpa", "ppl": "max_ppl", "csd": "max_csd"}
+              "lpa": "max_lpa", "ppl": "max_ppl", "csd": "max_csd", "msb": "max_msb", "lir": "max_lir"}
     MAX_DEPTH = 24
     MAX_PRODUCTS = 1024        # gppg counts partial products, not columns
 

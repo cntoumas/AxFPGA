@@ -150,3 +150,25 @@ def test_ppl_mid_adds_expected_loss(tmp_path, k):
     bias_zero = sum(e - ppl_model(v["a"], v["b"], k) for e, v in zip(exact, vecs)) / len(vecs)
     bias_mid = sum(e - g for e, g in zip(exact, got)) / len(vecs)
     assert abs(bias_mid) < abs(bias_zero)
+
+
+WMUL = """module w8(a, b, y);
+  input [7:0] a;
+  input [7:0] b;
+  output [15:0] y;
+  wire [7:0] x;
+  assign x = a + 8'd1;
+  assign y = x * b;
+endmodule
+"""
+
+
+@needs_tools
+def test_msb_trim_exact_in_range(tmp_path):
+    res = _ops(tmp_path, WMUL, "w8", {}, sites=True)
+    s = next(x for x in res["sites"] if x["id"] == "wire@x")
+    assert "msb" in s["ops"] and s["max_msb"] == 7
+    r = _ops(tmp_path, WMUL, "w8", {"g": {"wire@x": {"op": "msb", "k": 3}}})
+    vecs = [{"a": a, "b": b} for a in range(0, 256, 3) for b in range(0, 256, 7)]
+    got = _simulate(tmp_path, r["written"]["g"], "w8", {"a": 8, "b": 8}, "y", 16, vecs, "msb3")
+    assert got == [(((v["a"] + 1) & 255) & 31) * v["b"] for v in vecs]   # exact while a + 1 < 32

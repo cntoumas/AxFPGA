@@ -8,11 +8,11 @@ import re
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
-from axfpga.explore import gates
+from axfpga.explore import gates, lir
 from axfpga.explore.techniques import STACK
 from axfpga.operators import core
 
-OPS = ("trunc", "wire", "out", "loa", "lpa", "nibble", "ppg", "ppl", "csd") + gates.GATE_OPS
+OPS = ("trunc", "wire", "msb", "out", "loa", "lpa", "nibble", "ppg", "ppl", "csd") + gates.GATE_OPS + ("lir",)
 COMPS = ("zero", "mid")
 MAX_WIRE_SITES = 16
 
@@ -101,14 +101,14 @@ def list_sites(module, out_wire: Optional[str] = None, max_wire_sites: int = MAX
         if fan == 0:
             continue
         wires.append({"id": f"wire@{n.lstrip(chr(92))}", "kind": "wire", "y_width": w.width, "a": None, "b": None,
-                      "max_k": w.width - 1, "weight": w.width * fan, "fanout": fan, "port": bool(w.port_input),
-                      "ops": ["wire"]})
+                      "max_k": w.width - 1, "max_msb": w.width - 1, "weight": w.width * fan, "fanout": fan,
+                      "port": bool(w.port_input), "ops": ["wire", "msb"]})
     wires.sort(key=lambda s: (-s["weight"], s["id"]))
     return sites + wires[:max_wire_sites]
 
 
-def _subst_reads(module, wire, k: int, value: int) -> None:
-    """Every read of wire[0:k] (cell inputs, connection right-hand sides) sees the constant ``value`` instead."""
+def _subst_reads(module, wire, k: int, value: int, lo: int = 0) -> None:
+    """Every read of wire[lo:lo+k] (cell inputs, connection right-hand sides) sees the constant ``value`` instead."""
     ys = _ys()
     const_bits = [ys.State.S1 if (value >> i) & 1 else ys.State.S0 for i in range(k)]
 
@@ -116,8 +116,8 @@ def _subst_reads(module, wire, k: int, value: int) -> None:
         changed = False
         bits = []
         for b in sig.bits():
-            if b.wire is not None and b.wire.name == wire.name and b.offset < k:
-                bits.append(ys.SigBit(const_bits[b.offset]))
+            if b.wire is not None and b.wire.name == wire.name and lo <= b.offset < lo + k:
+                bits.append(ys.SigBit(const_bits[b.offset - lo]))
                 changed = True
             else:
                 bits.append(b)
@@ -148,6 +148,17 @@ def _apply_wire(module, name: str, k: int, comp: str) -> None:
         core._apply_out(module, name, k, comp)
         return
     _subst_reads(module, w, k, core._comp_value(comp, k))
+
+
+def _apply_msb(module, name: str, k: int) -> None:
+    """Range trimming: every read of the k most-significant bits of the wire sees 0 (exact while the values the
+    design sees stay below 2^(width-k); the stimulus and held-out checks decide)."""
+    w = module.wire(_id("\\" + name))
+    if w is None:
+        raise KeyError(f"wire {name} not in the cone")
+    k = min(k, w.width - 1)
+    if k > 0 and not w.port_output:
+        _subst_reads(module, w, k, 0, lo=w.width - k)
 
 
 def _uniq(module, base: str):
@@ -465,20 +476,24 @@ def _apply_csd(module, cell, k: int) -> None:
 
 def gate_sites(cone: str, module: Optional[str], out_wire: Optional[str], when: str = "auto") -> List[Dict[str, Any]]:
     """Sites of a gate-level arithmetic cone: partial products and columns. when: "auto" only for a cone without
-    word-level arithmetic cells, "on" also beside them, "off" never."""
+    word-level arithmetic cells, "on" also beside them, "off" never. The LUT site of lir (kind "lut") is listed
+    whenever AXFPGA_TECHNIQUES contains lir."""
+    extra: List[Dict[str, Any]] = []
+    if lir.enabled():
+        extra = lir.sites(*core.load(cone, module))
     if when == "off":
-        return []
+        return extra
     d, m = core.load(cone, module)
     if when == "auto" and core._site_cells(m):
-        return []
+        return extra
     gates.to_gates(d)
     view = gates.analyze(m)
     if view is None:
-        return []
-    return gates.sites(view)
+        return extra
+    return gates.sites(view) + extra
 
 
-ORDER = ("out", "wire", "trunc", "csd", "ppg", "ppl", "loa", "lpa", "nibble", "gppg", "gcut", "gloa", "gtrunc")
+ORDER = ("out", "wire", "msb", "trunc", "csd", "ppg", "ppl", "loa", "lpa", "nibble", "gppg", "gcut", "gloa", "gtrunc", "lir")
 
 
 def _per_site(genome: Dict[str, Dict[str, Any]]) -> Dict[str, List[Tuple[str, Dict[str, Any]]]]:
@@ -520,6 +535,7 @@ def apply_genome(module, genome: Dict[str, Dict[str, Any]], out_wire: Optional[s
     apply in ORDER, each to what the one before left: truncation keeps the cell, a lower-part OR hands its upper
     adder to the carry cut."""
     per = _per_site(untie(genome))
+    luts = [e for sid in sorted(per) if sid.startswith("lut@") for e in per.pop(sid)]
     done = _apply_gates(design, module, per)
     cells = {sid: (cell, kind) for sid, cell, kind in core._site_cells(module)}
     for sid in sorted(per):
@@ -534,6 +550,8 @@ def apply_genome(module, genome: Dict[str, Dict[str, Any]], out_wire: Optional[s
                 core._apply_out(module, out_wire, k, comp)
             elif op == "wire":
                 _apply_wire(module, sid.split("@", 1)[1], k, comp)
+            elif op == "msb":
+                _apply_msb(module, sid.split("@", 1)[1], k)
             elif cell is None:
                 if sid not in cells:
                     raise KeyError(f"site {sid} not found in the cone")
@@ -558,6 +576,13 @@ def apply_genome(module, genome: Dict[str, Dict[str, Any]], out_wire: Optional[s
             else:
                 raise ValueError(f"operator {op!r} on a word-level site")
             done.append(key)
+    for key, g in luts:                        # netlist operator: last, on what the word and gate operators left
+        if g["op"] != "lir":
+            raise ValueError(f"operator {g['op']!r} on a LUT site")
+        if design is None:
+            raise ValueError("lir needs the design")
+        lir.apply(design, module, int(g["k"]))
+        done.append(key)
     return done
 
 
