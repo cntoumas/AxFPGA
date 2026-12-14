@@ -14,7 +14,8 @@ from .spec import QualitySpec
 logger = logging.getLogger("axfpga.quality.attrs")
 
 # Attributes owned by the cone extractor (pre-Phase-2), accepted and ignored here.
-LEGACY_ATTRS = frozenset({"axc_relax", "axc_precise", "axc_metric", "axc_bound", "axc_lsb_width"})
+LEGACY_ATTRS = frozenset({"axc_relax", "axc_precise", "axc_metric", "axc_bound", "axc_lsb_width",
+                          "axc_internal"})
 # Phase-2 attributes on a relaxed wire that feed WireQuality.
 QUALITY_ATTRS = frozenset({"axc_format", "axc_quality", "axc_stimulus", "axc_plugin",
                            "axc_seed", "axc_samples"})

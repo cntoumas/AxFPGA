@@ -88,7 +88,9 @@ class DesignSpec:
     reset_active_low: Optional[bool] = None
     dont_care: List[str] = field(default_factory=list)   # top outputs neither relaxed nor checked for control
     relax_internal: List[str] = field(default_factory=list)   # "module.wire": also relaxed in every instance; the
-                              # error is still measured on relax_wire
+                              # error is still measured on relax_wire; "module.wire|<axc_quality>": a site with
+                              # its own limits, measured on the wire
+    precise_internal: List[str] = field(default_factory=list)   # "module.wire": kept exact with its fan-in
     through_registers: bool = True    # arithmetic behind internal registers may be approximated when the run
                               # asks for it (RunConfig.through_registers)
     signals: Optional[List[Any]] = None   # RelaxedSignal list of annotated sources; relax_wire/bound: the first bounded
@@ -124,8 +126,13 @@ def annotate_verilog(
     reset_active_low: Optional[bool] = None,
     internal: Sequence[str] = (),
     dont_care: Sequence[str] = (),
+    precise_internal: Sequence[str] = (),
 ) -> List[Path]:
-    """Insert IEEE Verilog attributes (* axc_relax *) and (* axc_precise *) into design files."""
+    """Insert IEEE Verilog attributes (* axc_relax *) and (* axc_precise *) into design files.
+
+    internal: "module.wire" relaxed in every instance of module (a region: its error is measured on relax_wire), or
+    "module.wire|<axc_quality>" a site with its own limits (measured on the wire, in every instance).
+    precise_internal: "module.wire" kept exact (with its whole fan-in) in every instance of module."""
     output_dir.mkdir(parents=True, exist_ok=True)
     annotated_files: List[Path] = []
 
@@ -145,7 +152,7 @@ def annotate_verilog(
             roles.append('axc_reset="low"' if reset_active_low else "axc_reset")
         return f"(* {', '.join(roles)} *) "
 
-    found = {item: 0 for item in internal}
+    found = {item: 0 for item in [*internal, *precise_internal]}
     for fpath in input_files:
         content = fpath.read_text(encoding="utf-8", errors="ignore")
         modified = content
@@ -181,8 +188,14 @@ def annotate_verilog(
                     raise ValueError(f"don't-care output '{name}' is not an output of {top_module}")
             modified = modified[:top_m.start()] + new_top + modified[top_m.end():]
         for item in internal:
+            site, _, quality = item.partition("|")
+            mod, wire = site.split(".", 1)
+            attr = "axc_relax, axc_internal" + (f', axc_quality="{quality.strip()}"' if quality.strip() else "")
+            modified, n = _annotate_internal(modified, mod, wire, attr)
+            found[item] += n
+        for item in precise_internal:
             mod, wire = item.split(".", 1)
-            modified, n = _annotate_internal(modified, mod, wire)
+            modified, n = _annotate_internal(modified, mod, wire, "axc_precise")
             found[item] += n
 
         out_path = output_dir / fpath.name
@@ -190,17 +203,31 @@ def annotate_verilog(
         annotated_files.append(out_path)
     missing = [k for k, n in found.items() if not n]
     if missing:
-        raise ValueError(f"internal relaxed wire(s) not declared in their module: {', '.join(missing)}")
+        raise ValueError(f"internal annotated wire(s) not declared in their module: {', '.join(missing)}")
     return annotated_files
 
 
-def _annotate_internal(text: str, module: str, wire: str) -> Tuple[str, int]:
-    """(* axc_relax, axc_internal *) on the declaration of wire in every definition of module."""
+def _with_goal_metric(sig: Any, metric: str, bench: Dict[str, Any]) -> Any:
+    """The signal measured in the goal's metric, normalized by its own limit in that metric (nerr = error / bound).
+    A WCE bound stays the bound of a WCE goal; for another metric the signal's axc_quality limit is used, the
+    output's from the benchmark quality; without one the annotated bound is kept."""
+    if metric.lower() == "wce":
+        return dataclasses.replace(sig, metric="WCE")
+    cons = (sig.quality or {}).get("constraints") or []
+    qtext = str((bench.get("quality_attrs") or {}).get("quality") or "").strip()
+    if not cons and sig.kind == "output" and qtext:
+        cons = [{"metric": c.metric, "op": c.op, "threshold": c.threshold} for c in QualitySpec.parse(qtext, sig.name).constraints]
+    thr = next((float(c["threshold"]) for c in cons if c.get("metric") == metric.lower() and c.get("op") in ("<=", "<")), None)
+    return dataclasses.replace(sig, metric=metric.upper(), bound=sig.bound if thr is None else thr)
+
+
+def _annotate_internal(text: str, module: str, wire: str, attr: str = "axc_relax, axc_internal") -> Tuple[str, int]:
+    """(* attr *) on the declaration of wire in every definition of module."""
     count, out, pos = 0, [], 0
     decl = re.compile(rf"(?m)^([ \t]*)((?:output(?:\s+(?:wire|reg))?|wire|reg)(?![\w$])\s*(?:signed\s*)?"
                       rf"(?:\[[^\]]+\]\s*)?{re.escape(wire)}\b)")
     for m in re.finditer(rf"\bmodule\s+{re.escape(module)}\b.*?\bendmodule\b", text, re.DOTALL):
-        block, k = decl.subn(r"\g<1>(* axc_relax, axc_internal *) \g<2>", m.group(0), count=1)
+        block, k = decl.subn(lambda d: f"{d.group(1)}(* {attr} *) {d.group(2)}", m.group(0), count=1)
         out += [text[pos:m.start()], block]
         pos, count = m.end(), count + k
     return "".join(out) + text[pos:], count
@@ -450,7 +477,7 @@ def _prepare(spec: DesignSpec, estimator: FpgaEstimator, cfg: RunConfig, work_di
             precise_signals=bench["precise_signals"], bound=bench["bound"], metric=bench["metric"],
             attrs=bench["quality_attrs"], clock=bench["clock"], reset=bench["reset"],
             reset_active_low=bench["reset_active_low"], internal=bench.get("relax_internal") or (),
-            dont_care=bench.get("dont_care") or ())
+            dont_care=bench.get("dont_care") or (), precise_internal=bench.get("precise_internal") or ())
 
     cone_v, shell_v, meta_json = work / "extracted_cone.v", work / "top_shell.v", work / "cone_meta.json"
     through = bool(spec.through_registers and cfg.through_registers)
@@ -476,12 +503,14 @@ def _prepare(spec: DesignSpec, estimator: FpgaEstimator, cfg: RunConfig, work_di
         logger.warning("No safe cells extracted for %s (status: %s)", top_mod, meta.get("status"))
 
     ports = _with_meta_ports(ports, meta, bench["clock"], bench["reset"], bench["reset_active_low"])
-    signals = signals_from_meta(meta) if bench["annotated"] else []
+    # sites with their own limits ("module.wire|<axc_quality>") are measured like pre-annotated internal wires
+    sites = any("|" in str(x) for x in bench.get("relax_internal") or ())
+    signals = signals_from_meta(meta) if bench["annotated"] or sites else []
     signals = [] if not signals or _single(signals) else signals
     goal_metric = goal_error(cfg.goal)
     if goal_metric:                        # the goal's metric wins over the annotated one
         bench["metric"] = goal_metric.upper()
-        signals = [dataclasses.replace(s, metric=goal_metric.upper()) if s.kind != "fallback" else s for s in signals]
+        signals = [_with_goal_metric(s, goal_metric, bench) if s.kind != "fallback" else s for s in signals]
     evaluators: Dict[str, Any] = {}
     if signals:
         evaluators = _quality_evaluators(spec, bench, meta, ports, signals)

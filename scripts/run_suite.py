@@ -288,10 +288,18 @@ def _annotations() -> Dict[str, Dict[str, Any]]:
     return _annotations_module().ANNOTATIONS
 
 
+def _koios_module() -> Any:
+    spec = importlib.util.spec_from_file_location("koios_specs", AXFPGA_ROOT / "benchmarks" / "koios" / "specs.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def define_benchmark_suite() -> List[Dict[str, Any]]:
-    """Every AxBench design with its quality attributes applied."""
-    suite = _axbench_suite()
-    ann = _annotations()
+    """Every AxBench design, then the Koios designs (run only with -b), with their quality attributes applied."""
+    koios = _koios_module()
+    suite = _axbench_suite() + koios.suite()
+    ann = dict(_annotations(), **koios.ANNOTATIONS)
     for b in suite:
         b["quality_attrs"] = ann[b["id"]]
         b["bound"] = QualitySpec.parse(ann[b["id"]]["quality"], b["relax_wire"]).wce_bound
@@ -618,10 +626,11 @@ def run_suite(suite: List[Dict[str, Any]], out_dir: Path, jobs: int, inner_jobs:
 
 
 def select_suite(benchmarks: Optional[List[str]]) -> List[Dict[str, Any]]:
-    """Designs of one run: the -b ids (or tops) if given, else every design except the EXCLUDED ones."""
+    """Designs of one run: the -b ids (or tops) if given, else every AxBench design except the EXCLUDED ones."""
     suite = define_benchmark_suite()
     if benchmarks:
         return [b for b in suite if b["id"] in benchmarks or b["top"] in benchmarks]
+    suite = [b for b in suite if b.get("group") != "koios"]
     for b in suite:
         if b["id"] in EXCLUDED:
             logger.warning("Skipping %s: %s (run it with -b %s)", b["id"], EXCLUDED[b["id"]], b["id"])
