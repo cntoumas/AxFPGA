@@ -215,7 +215,7 @@ class ConeEvaluator(GoalMixin):
     def __init__(self, cone_v: Path, meta_json: Optional[Path], work_dir: Path, estimator: FpgaEstimator,
                  limits: Dict[str, float], samples: int = SAMPLES, seed: int = SEED,
                  exhaustive_bits: int = EXHAUSTIVE_BITS, exact_v: Optional[Path] = None, probe: Optional[Any] = None,
-                 design_power_vectors: Optional[List[Dict[str, int]]] = None):
+                 design_power_vectors: Optional[List[Dict[str, int]]] = None, design_synth_s: Optional[float] = None):
         self.work = Path(work_dir)
         self.work.mkdir(parents=True, exist_ok=True)
         self.iface = parse_cone_interface(cone_v, meta_json)
@@ -257,6 +257,10 @@ class ConeEvaluator(GoalMixin):
         # DSP mappings are simulated against their source (Yosys can map DSP cascades wrong); candidates start
         # from the DSP use the exact design maps correctly with, as in acceptance
         self.dsp_level = "full"
+        if self.context is not None and design_synth_s is not None and design_synth_s > context_max_s():
+            # the exact design's own synthesis already took longer: no second full synthesis to find that out
+            logger.info("design synthesis took %.0f s: Cone cost measured on the isolated Cone", design_synth_s)
+            self.context = None
         if self.context is not None:
             try:
                 timing = self._cost(self.exact_v, "exact", verify=False)

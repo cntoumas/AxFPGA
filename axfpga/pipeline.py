@@ -1164,7 +1164,8 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
                     raise RuntimeError(f"design probe unavailable with several relaxed signals: {exc}")
                 logger.warning("design probe unavailable (%s): the search measures the error on the Cone output", exc)
             cev = ConeEvaluator(d.cone_v, d.cone_meta, ex_dir / "main" / "cone", cone_estimator, limits, probe=probe,
-                                design_power_vectors=_power_vectors(d) if goal_cost(cfg.goal) == "power_mw" else None)
+                                design_power_vectors=_power_vectors(d) if goal_cost(cfg.goal) == "power_mw" else None,
+                                design_synth_s=d.exact_res.get("synth_time_sec"))
             cev.configure(cfg.goal, primary, cfg.depth_slack)
             cev.parts = int(d.meta.get("parts") or 1)
             if cev.cost_scope == "design":
