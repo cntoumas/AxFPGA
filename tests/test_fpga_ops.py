@@ -145,7 +145,7 @@ def test_ppl_mid_adds_expected_loss(tmp_path, k):
     r = _ops(tmp_path, MUL, "m6", {"g": {s["id"]: {"op": "ppl", "k": k, "comp": "mid"}}})
     vecs = [{"a": a, "b": b} for a in range(64) for b in range(0, 64, 5)]
     got = _simulate(tmp_path, r["written"]["g"], "m6", {"a": 6, "b": 6}, "y", 12, vecs, f"pplm{k}")
-    assert got == [(ppl_model(v["a"], v["b"], k) + ppl_bias(k)) & 0xFFF for v in vecs]
+    assert got == [(ppl_model(v["a"], v["b"], k) + (ppl_bias(k) if v["a"] and v["b"] else 0)) & 0xFFF for v in vecs]
     exact = [v["a"] * v["b"] for v in vecs]
     bias_zero = sum(e - ppl_model(v["a"], v["b"], k) for e, v in zip(exact, vecs)) / len(vecs)
     bias_mid = sum(e - g for e, g in zip(exact, got)) / len(vecs)
@@ -172,3 +172,15 @@ def test_msb_trim_exact_in_range(tmp_path):
     vecs = [{"a": a, "b": b} for a in range(0, 256, 3) for b in range(0, 256, 7)]
     got = _simulate(tmp_path, r["written"]["g"], "w8", {"a": 8, "b": 8}, "y", 16, vecs, "msb3")
     assert got == [(((v["a"] + 1) & 255) & 31) * v["b"] for v in vecs]   # exact while a + 1 < 32
+
+
+@needs_tools
+@pytest.mark.parametrize("op,k,comp", [("ppl", 3, "zero"), ("ppl", 10, "mid"), ("ppl", 14, "mid"), ("ppg", 4, "zero")])
+def test_multiplier_operators_keep_x_times_zero(tmp_path, op, k, comp):
+    """A*0 = 0*B = 0 exhaustively (Survey 4.3): ReLU activations are zero half of the time."""
+    res = _ops(tmp_path, MUL, "m6", {}, sites=True)
+    s = _site(res, "mul")
+    r = _ops(tmp_path, MUL, "m6", {"g": {s["id"]: {"op": op, "k": k, "comp": comp}}})
+    vecs = [{"a": a, "b": 0} for a in range(64)] + [{"a": 0, "b": b} for b in range(64)]
+    got = _simulate(tmp_path, r["written"]["g"], "m6", {"a": 6, "b": 6}, "y", 12, vecs, f"zero{op}{k}{comp}")
+    assert got == [0] * len(vecs)

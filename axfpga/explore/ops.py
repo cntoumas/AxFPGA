@@ -393,7 +393,17 @@ def _apply_ppl(module, cell, k: int, comp: str = "zero") -> None:
     for t in sums[1:]:
         acc = add(acc, t, "axc_ppl_sum")
     if bias:
-        acc = add(acc, ys.SigSpec(ys.Const(bias, yw)), "axc_ppl_bias")
+        # the constant only when both operands are non-zero, so x*0 = 0*y = 0 stays exact
+        nz = module.addWire(_uniq(module, "axc_ppl_nz"), 1)
+        na = module.addWire(_uniq(module, "axc_ppl_na"), 1)
+        nb = module.addWire(_uniq(module, "axc_ppl_nb"), 1)
+        module.addReduceOr(_uniq(module, "axc_ppl_ra"), ys.SigSpec(a_bits), ys.SigSpec(na))
+        module.addReduceOr(_uniq(module, "axc_ppl_rb"), ys.SigSpec(b_bits), ys.SigSpec(nb))
+        module.addAnd(_uniq(module, "axc_ppl_and_nz"), ys.SigSpec(na), ys.SigSpec(nb), ys.SigSpec(nz))
+        const = module.addWire(_uniq(module, "axc_ppl_bias_v"), yw)
+        module.addAnd(_uniq(module, "axc_ppl_bias_g"), ys.SigSpec(ys.Const(bias, yw)), ys.SigSpec(ys.SigBit(nz), yw),
+                      ys.SigSpec(const))
+        acc = add(acc, ys.SigSpec(const), "axc_ppl_bias")
     module.connect(y, acc)
 
 
