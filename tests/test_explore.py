@@ -342,3 +342,26 @@ def test_island_nsga2_is_seeded_and_keeps_the_front(tmp_path):
     one = run("c", 1)
     assert s1["hypervolume"] >= 0.9 * one["hypervolume"]
     assert len(s1["front"]) >= 3
+
+
+class _MergeEval(_FakeEval):
+    """Two independent zero-error sites saving 30 and 20, a lossy site; errors add, feasible up to 4."""
+    base_cost = 200.0
+    SAVE = {"add@x:0": (30, 0.0), "add@x:1": (20, 0.0), "add@x:2": (5, 3.0)}
+
+    def evaluate(self, path):
+        self.n += 1
+        g = json.loads(Path(path).read_text())
+        saved = sum(self.SAVE[s][0] * v["k"] for s, v in g.items())
+        err = sum(self.SAVE[s][1] * v["k"] for s, v in g.items())
+        feas = err <= 4
+        return {"ok": True, "feasible": feas, "errors": {"wce": err}, "violation": 0 if feas else err - 4,
+                "violations": [] if feas else ["wce"], "cost": 200 - saved if feas else None, "luts": None,
+                "dsps": 0, "carry4": 0}
+
+
+def test_merge_composes_independent_sweep_wins(tmp_path):
+    ex = Exploration(_JsonTech(SITES), _MergeEval(), tmp_path, algorithm="NSGA2", budget_fe=60, jobs=2, seed=1, sweep=True)
+    ex.run()
+    merged = [r for r in ex.archive if r["phase"] == "merge" and r["feasible"]]
+    assert merged and min(r["cost"] for r in merged) <= 200 - 30 * 2 - 20 * 2

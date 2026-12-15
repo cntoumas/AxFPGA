@@ -33,6 +33,7 @@ MUTATION = float(os.environ.get("AXFPGA_MUTATION", "").strip() or 0)   # per-gen
 NO_ENUM = os.environ.get("AXFPGA_NO_ENUM", "").strip() == "1"   # run the search algorithm even where the space fits the budget
 MIGRANTS = 4                         # front points each island sends to the next one
 SWEEP_LIMIT = 96
+MERGE = os.environ.get("AXFPGA_MERGE", "1").strip().lower() not in ("0", "false", "no", "off")
 WATCHDOG_GRACE_S = 120
 PMOTS_WALKERS = 4                    # cooperating tabu walkers sharing one Pareto archive
 PMOTS_NEIGHBOURS = 8                 # neighbours sampled per walker and iteration
@@ -289,6 +290,43 @@ class Exploration:
             for _ in range(max(1, self.jobs)):
                 batch.append(self._sparse(rnd))
             self._parallel(batch, "random")
+
+    def _merge(self) -> None:
+        """Knapsack-style composition of the one-site sweep: each site's best feasible setting, most LUTs saved
+        first, added to the running genome while the composition stays feasible. A batch of `jobs` additions is
+        tried in parallel; the feasible ones are joined and kept if the join is feasible, else only the best one."""
+        base = float(self.ev.base_cost)
+        best: Dict[str, Dict[str, Any]] = {}
+        for r in self.archive:
+            if r["phase"] != "sweep" or not r["feasible"] or r["cost"] is None or len(r["genome"]) != 1:
+                continue
+            (site, g), = r["genome"].items()
+            saved = base - float(r["cost"])
+            if saved > 0 and (site not in best or saved > best[site]["saved"]):
+                best[site] = {"g": g, "saved": saved, "fitness": r["fitness"]}
+        order = sorted(best, key=lambda s: (-best[s]["saved"], s))
+        if not order:
+            return
+        cur: Dict[str, Any] = {order[0]: best[order[0]]["g"]}
+        cur_fit = best[order[0]]["fitness"]
+        i = 1
+        while i < len(order) and not self._out_of_budget():
+            batch = order[i:i + max(1, self.jobs)]
+            i += len(batch)
+            rows = self._parallel([dict(cur, **{s: best[s]["g"]}) for s in batch], "merge")
+            ok = [r for r in rows if r["feasible"] and r["cost"] is not None and r["fitness"] <= cur_fit]
+            if not ok:
+                continue
+            if len(ok) > 1:
+                joined = dict(cur)
+                for r in ok:
+                    joined.update(r["genome"])
+                j = self._parallel([joined], "merge")[0]
+                if j["feasible"] and j["cost"] is not None and j["fitness"] <= min(r["fitness"] for r in ok):
+                    cur, cur_fit = j["genome"], j["fitness"]
+                    continue
+            top = min(ok, key=lambda r: (r["fitness"], r["n"]))
+            cur, cur_fit = top["genome"], top["fitness"]
 
     def _greedy(self, start: Optional[Dict[str, Any]] = None, start_fit: Optional[float] = None) -> None:
         """Steepest descent on the fitness: one site one step deeper (or switched on at depth 1) per move."""
@@ -696,6 +734,8 @@ class Exploration:
             if self.do_sweep:
                 sweep = tech.single_site_genomes()[:min(SWEEP_LIMIT, max(1, self.budget_fe // 2))]
                 self._parallel(sweep, "sweep")
+                if MERGE:
+                    self._merge()
             strategy = self.algorithm
             if self.algorithm == "random":
                 self._random()
