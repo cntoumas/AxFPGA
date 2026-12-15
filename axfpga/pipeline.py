@@ -574,8 +574,9 @@ def _sim_copy(signals: List[Any], cone_module: Optional[str], top: str, top_v: P
 
 def _point_errors(d: "Prepared", exact_rows, rows, stream: str, vectors) -> Tuple[Dict[str, Dict[str, float]], List[str],
                                                                                  List[Dict[str, Any]], Dict[str, Any]]:
-    """Per-point errors, prefixed violations, constraint records and the first signal's application metric."""
+    """Per-point errors, prefixed violations, constraint records and the headline signal's application metric."""
     per, fails, recs, app0 = {}, [], [], None
+    head = _headline(d.signals)
     for x in d.signals:
         key = x.name
         if x.kind == "internal":             # the exposed port's values under the signal's own name
@@ -592,7 +593,8 @@ def _point_errors(d: "Prepared", exact_rows, rows, stream: str, vectors) -> Tupl
         per[x.name] = errs
         fails += [f"{x.name}: {m}" for m in f]
         recs += [dict(rr, signal=x.name) for rr in r]
-        app0 = app0 or app
+        if x.name == head or app0 is None:
+            app0 = app
     return per, fails, recs, app0
 
 
@@ -1374,14 +1376,16 @@ def _quality_evaluator(spec: DesignSpec, bench: Dict[str, Any], meta: Dict[str, 
 
 def _quality_evaluators(spec: DesignSpec, bench: Dict[str, Any], meta: Dict[str, Any], ports: Dict[str, Any],
                         signals: List[Any]) -> Dict[str, Any]:
-    """One QualityEvaluator per bounded signal, keyed by name; DesignSpec overrides go to the first."""
+    """One QualityEvaluator per bounded signal, keyed by name; DesignSpec overrides (stimulus, plugin and its
+    application metric) go to the headline signal, the first bounded output port."""
     from axfpga.signals import bounded
     names = [s.name for s in signals]
+    head = _headline(signals)
     out: Dict[str, Any] = {}
-    for i, s in enumerate(bounded(signals)):
+    for s in bounded(signals):
         wq = WireQuality.from_dict(s.quality) if s.quality else WireQuality(wire=s.name, width=s.width, bound=s.bound)
         over = {k: v for k, v in (("stimulus", spec.stimulus), ("plugin", spec.plugin), ("seed", spec.seed))
-                if v is not None and i == 0}
+                if v is not None and s.name == head}
         if over:
             wq = dataclasses.replace(wq, **over)
         out[s.name] = make_evaluator(wq, design_id=spec.id, top=spec.top, inputs=ports["inputs"], outputs=ports["outputs"],
