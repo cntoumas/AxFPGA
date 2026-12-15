@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import logging
 import subprocess
 import sys
@@ -51,7 +52,7 @@ def list_cone_sites(cone_v: Path, module: str, out_wire: Optional[str], work: Pa
                               "max_wire_sites": MAX_WIRE_SITES * parts, "gate_sites": gate_sites, "genomes": {},
                               "out_dir": str(work)}))
     proc = subprocess.run([sys.executable, "-m", "axfpga.explore.ops", str(sp), str(rp)], capture_output=True, text=True,
-                          timeout=900)
+                          timeout=float(os.environ.get("AXFPGA_SITES_TIMEOUT_S", "7200")))
     if proc.returncode != 0 or not rp.exists():
         raise RuntimeError(f"site listing failed: {proc.stderr[-400:]}")
     return json.loads(rp.read_text())["sites"]
