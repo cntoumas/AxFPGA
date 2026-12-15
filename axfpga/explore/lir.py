@@ -89,6 +89,10 @@ class _Net:
                     if c.wire is not None:
                         self.out_weight[_key(c)] = self.out_weight.get(_key(c), 0.0) + float(1 << i)
         self.sig: Dict[str, float] = {}
+        self.read_by: Dict[Key, List[str]] = {}
+        for n, l in self.luts.items():
+            for b in {_key(x) for x in l["ins"] if x.wire is not None}:
+                self.read_by.setdefault(b, []).append(n)
 
     def canon(self, bit):
         seen = 0
@@ -126,8 +130,7 @@ class _Net:
         return self.sig[name]
 
     def readers(self, name: str) -> List[str]:
-        y = _key(self.luts[name]["y"])
-        return [n for n, l in self.luts.items() if any(_key(b) == y for b in l["ins"])]
+        return list(self.read_by.get(_key(self.luts[name]["y"]), []))
 
 
 def _weight(x: int, ps: List[float]) -> float:
@@ -137,10 +140,12 @@ def _weight(x: int, ps: List[float]) -> float:
     return w
 
 
-def _flips(table: List[int], ps: List[float], i: int, c: int) -> float:
+def _flips(table: List[int], ps: List[float], i: int, c: int, ws: Optional[List[float]] = None) -> float:
     """Minterms flipped by tying input i to c, weighted by probability and scaled so uniform inputs give a count."""
     n = 1 << len(ps)
-    return n * sum(_weight(x, ps) for x in range(n) if ((x >> i) & 1) != c and table[x] != table[x ^ (1 << i)])
+    if ws is None:
+        ws = [_weight(x, ps) for x in range(n)]
+    return n * sum(ws[x] for x in range(n) if ((x >> i) & 1) != c and table[x] != table[x ^ (1 << i)])
 
 
 def _saved(net: _Net, name: str, i: int) -> int:
@@ -163,20 +168,28 @@ def _saved(net: _Net, name: str, i: int) -> int:
     return s
 
 
+def _lut_candidates(net: _Net, name: str) -> List[Tuple[float, float, str, int, int]]:
+    lut = net.luts[name]
+    ps = [net.p(b) for b in lut["ins"]]
+    ws = [_weight(x, ps) for x in range(1 << len(ps))]
+    sig = max(net.significance(name), 1.0)
+    out = []
+    for i in range(len(ps)):
+        f, c = min((_flips(lut["table"], ps, i, c, ws), c) for c in (0, 1))
+        if f <= 0:
+            continue
+        s = _saved(net, name, i)
+        cost = f * sig
+        out.append((cost / s if s else cost * 4, f, name, i, c))
+    return out
+
+
 def candidates(net: _Net) -> List[Tuple[float, float, str, int, int]]:
     """(cost per LUT saved, flips, lut, input, constant), best first. The cost of a removal is its flipped
     minterms times the output weight the LUT reaches; inputs the LUT ignores already (no flip) are left to opt."""
     out = []
-    for name, lut in net.luts.items():
-        ps = [net.p(b) for b in lut["ins"]]
-        sig = max(net.significance(name), 1.0)
-        for i in range(len(ps)):
-            f, c = min((_flips(lut["table"], ps, i, c), c) for c in (0, 1))
-            if f <= 0:
-                continue
-            s = _saved(net, name, i)
-            cost = f * sig
-            out.append((cost / s if s else cost * 4, f, name, i, c))
+    for name in net.luts:
+        out.extend(_lut_candidates(net, name))
     out.sort(key=lambda t: (t[0], t[1], t[2], t[3]))
     return out
 
@@ -202,15 +215,18 @@ def apply(design, module, k: int) -> List[Dict[str, Any]]:
     """k LUT inputs removed greedily (each choice on the netlist the one before left), the LUTs re-optimised and
     written as LUT primitives. Returns the removals."""
     map_luts(design, module)
-    done = []
-    for _ in range(max(0, k)):
-        net = _Net(module)
-        cand = candidates(net)
-        if not cand:
-            break
-        score, f, name, i, c = cand[0]
-        done.append({"lut": name, "input": i, "const": c, "flips": f, "score": score})
-        _remove(net, name, i, c)
+    done: List[Dict[str, Any]] = []
+    if k > 0 and lut_count(module) <= FRESH_MAX:
+        for _ in range(k):
+            net = _Net(module)
+            cand = candidates(net)
+            if not cand:
+                break
+            score, f, name, i, c = cand[0]
+            done.append({"lut": name, "input": i, "const": c, "flips": f, "score": score})
+            _remove(net, name, i, c)
+    elif k > 0:
+        done = _greedy_incremental(module, k)
     s = _sel(module)
     ys = _ys()
     if done:
@@ -219,13 +235,85 @@ def apply(design, module, k: int) -> List[Dict[str, Any]]:
     return done
 
 
+FRESH_MAX = int(os.environ.get("AXFPGA_LIR_FRESH_MAX", "1500"))   # above: one analysis, local updates per removal
+MAX_LUTS = int(os.environ.get("AXFPGA_LIR_MAX_LUTS", "40000"))     # above: no lut site (mapping alone takes minutes)
+MAX_BITOPS = int(os.environ.get("AXFPGA_LIR_MAX_BITOPS", "400000"))
+
+
+def _greedy_incremental(module, k: int) -> List[Dict[str, Any]]:
+    """The greedy of apply() on large cones: signal probabilities and significance from the first analysis, and after
+    each removal only the candidates the removal can change (the LUT, the driver of the dropped input, the LUT's
+    readers) are recomputed. Lazy heap: stale entries are skipped by a per-LUT version."""
+    import heapq
+    net = _Net(module)
+    ver: Dict[str, int] = {n: 0 for n in net.luts}
+    heap = [(t[0], t[1], t[2], t[3], t[4], 0) for t in candidates(net)]
+    heapq.heapify(heap)
+    done: List[Dict[str, Any]] = []
+    while heap and len(done) < k:
+        score, f, name, i, c, v = heapq.heappop(heap)
+        if name not in net.luts or ver[name] != v:
+            continue
+        lut = net.luts[name]
+        b = lut["ins"][i]
+        done.append({"lut": name, "input": i, "const": c, "flips": f, "score": score})
+        _remove(net, name, i, c)
+        touched = {name}
+        if b.wire is not None:
+            kb = _key(b)
+            net.fanout[kb] = max(0, net.fanout.get(kb, 0) - 1)
+            if name in net.read_by.get(kb, []) and not any(_key(x) == kb for x in lut["ins"][:i] + lut["ins"][i + 1:]):
+                net.read_by[kb].remove(name)
+            d = net.driver.get(kb)
+            if d is not None:
+                touched.add(d)
+        if len(lut["ins"]) <= 1:
+            net.luts.pop(name)
+            touched.discard(name)
+            ver.pop(name, None)
+        else:
+            lut["ins"] = lut["ins"][:i] + lut["ins"][i + 1:]
+            w = len(lut["ins"])
+            lut["table"] = [int(ch) for ch in reversed(lut["cell"].getParam(net.ys.IdString("\\LUT")).as_string())][: 1 << w]
+            touched.update(net.readers(name))
+        for n in touched:
+            if n in net.luts:
+                ver[n] += 1
+                for t in _lut_candidates(net, n):
+                    heapq.heappush(heap, (t[0], t[1], t[2], t[3], t[4], ver[n]))
+    return done
+
+
+def _bitops(module) -> int:
+    """Rough pre-mapping size of a cone: multiplier A x B bits plus the output bits of every other cell."""
+    ys = _ys()
+    n = 0
+    for c in module.cells_.values():
+        t = c.type.str()
+        try:
+            if t == "$mul":
+                n += c.getPort(ys.IdString("\\A")).size() * c.getPort(ys.IdString("\\B")).size()
+                continue
+            for p in ("\\Y", "\\Q"):
+                if c.hasPort(ys.IdString(p)):
+                    n += c.getPort(ys.IdString(p)).size()
+                    break
+            else:
+                n += 1
+        except Exception:
+            n += 1
+    return n
+
+
 def sites(design, module) -> List[Dict[str, Any]]:
     """The one LUT site of a cone (only when AXFPGA_TECHNIQUES lists lir): depth k = inputs removed."""
     if not enabled():
         return []
+    if _bitops(module) > MAX_BITOPS:
+        return []
     map_luts(design, module)
     n = lut_count(module)
-    if n == 0:
+    if n == 0 or n > MAX_LUTS:
         return []
     inputs = sum(c.getPort(_ys().IdString("\\A")).size() for c in module.cells_.values() if c.type.str() == "$lut")
     mk = min(MAX_K, inputs)
