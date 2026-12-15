@@ -73,7 +73,7 @@ Why: single-technique designs are dominated (Thesis Ch5-6, Book Ch6); heterogene
 
 - [x] 3.1 Stacking with `ppl`, `trunc`, `lpa`, `csd`, plus `msb` and `lir`.
 - [x] 3.2 Ties: one gene per RTL operation class (`AXFPGA_TIE=1`). Split by PE row only after 2.2 (per-row bias is where classes would differ).
-- [ ] 3.3 **Exact x*0 check (urgent).** `ppl comp=mid` adds a constant to every product, including zero products; with 50% zero activations this injects error. Check A*0 = 0*B = 0 exhaustively for every operator setting; make the constant conditional on non-zero operands or drop `comp=mid` in favour of 2.2 (Survey §4.3, §3.3.3).
+- [x] 3.3 **Exact x*0 check.** Done for `ppl` and `ppg` (exhaustive test); `ppl comp=mid` now gates its constant on non-zero operands. Open: `wire comp=mid` on an operand still maps a zero operand to the midpoint. (Survey §4.3, §3.3.3; commit 7c55e42)
 - [x] 3.4 Most-significant partial-product pair kept exact in `ppl` (Book Ch4 §4.5).
 - [ ] 3.5 Evaluation cost: conv got 64 evaluations in 1,800 s, TPU 96 in ~54 min. Cost candidates on the isolated cone and re-cost only front points in the full design; or use the Phase 4 library earlier. Book Ch2 §2.5: MBO, not GA, when evaluations are expensive.
 - [x] 3.6 Merge step after the one-site sweep composes each site's best setting (bed049c).
