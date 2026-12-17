@@ -118,6 +118,9 @@ def extract_cone(spec: DesignSpec, bench: Dict[str, Any], files: List[Path], wor
                          fold_resets=bool(bench.get("relax_internal"))).extract_safe_cone(
         submod_tag=tag, out_submod_path=cone_v, out_top_path=shell_v, out_meta_path=meta_json)
     ok = cone_v.exists() and len(meta.get("safe_cells", [])) > 0
+    if ok:                                          # the extractor prefixes the tag: take the module it wrote
+        names = re.findall(r"^\s*module\s+\\?(\S+?)\s*[(#;]", cone_v.read_text(errors="ignore"), flags=re.M)
+        tag = next((n for n in names if n.endswith(tag)), names[-1] if names else tag)
     return {"cone_v": cone_v if ok else None, "module": tag, "status": meta.get("status"),
             "safe_cells": len(meta.get("safe_cells", []))}
 
