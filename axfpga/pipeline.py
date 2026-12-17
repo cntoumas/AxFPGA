@@ -161,7 +161,7 @@ def annotate_verilog(
         top_m = re.search(rf"\bmodule\s+{re.escape(top_module)}\b.*?\bendmodule\b", modified, re.DOTALL)
         if top_m:
             top_block = top_m.group(0)
-            pat_out = rf"(?m)^([ \t]*)output\s+((?:\[[^\]]+\]\s*)?{re.escape(relax_wire)}\b)"
+            pat_out = rf"(?m)^([ \t]*)output\s+((?:(?:reg|wire|logic)\s+)?(?:signed\s+)?(?:\[[^\]]+\]\s*)?{re.escape(relax_wire)}\b)"
             if re.search(pat_out, top_block):
                 new_top = re.sub(pat_out, rf"\g<1>{attr_relax}output \g<2>", top_block, count=1)
             else:
@@ -169,7 +169,7 @@ def annotate_verilog(
                 if re.search(pat_wire, top_block):
                     new_top = re.sub(pat_wire, rf"\g<1>{attr_relax}wire \g<2>", top_block, count=1)
                 else:
-                    pat_any = rf"\boutput\s+((?:\[[^\]]+\]\s*)?{re.escape(relax_wire)}\b)"
+                    pat_any = rf"\boutput\s+((?:(?:reg|wire|logic)\s+)?(?:signed\s+)?(?:\[[^\]]+\]\s*)?{re.escape(relax_wire)}\b)"
                     new_top = re.sub(pat_any, rf"{attr_relax}output \g<1>", top_block, count=1)
 
             for p_sig in list(dict.fromkeys([*precise_signals, *(n for n in (clock, reset) if n)])):
