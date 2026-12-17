@@ -129,6 +129,117 @@ ANNOTATIONS = {
     "koios_lstm": {"format": "s16q12", "quality": "wce<=128; med<=32; mred<=2%", "plugin": "lstm.py", "seed": 2026},
 }
 
+# ---- Additional Koios designs (appended; the entries above are left untouched) ----
+
+# tpu_like.small.ws drives its 16 result columns on separate matrixC15_* ports (c_data_out is undriven): pack them
+# into c_data_out, lane i = matrixC15_i, so the output is one bus like in the OS variant.
+TPU_WS_PACK_OUT = ("tpu_like.small.ws.v",
+                   "assign c_data_available = (clk_cnt > (`LOG2_MAT_MUL_SIZE-1+(`MAT_MUL_SIZE << 1)) & clk_cnt <= "
+                   "((`LOG2_MAT_MUL_SIZE+(`MAT_MUL_SIZE << 1)) + (num_matrices_A << `LOG2_MAT_MUL_SIZE)-1));",
+                   "assign c_data_available = (clk_cnt > (`LOG2_MAT_MUL_SIZE-1+(`MAT_MUL_SIZE << 1)) & clk_cnt <= "
+                   "((`LOG2_MAT_MUL_SIZE+(`MAT_MUL_SIZE << 1)) + (num_matrices_A << `LOG2_MAT_MUL_SIZE)-1));\n"
+                   "assign c_data_out = {" + ", ".join(f"matrixC15_{i}" for i in reversed(range(16))) + "};")
+# bwave LDPE: the DSP sum-of-products is one expression; name its two products so they can be relaxed as sites
+BWAVE_SOP_NAMES = ("bwave_like.fixed.small.v",
+                   "        result_reg <= (ax_reg * ay_reg) + (bx_reg * by_reg) + chainin;",
+                   "        result_reg <= sop;")
+# the Koios module LDPE clashes with the Xilinx LDPE latch primitive in Yosys synth_xilinx: rename it
+BWAVE_LDPE_RENAME = [("bwave_like.fixed.small.v", "module LDPE (", "module LDPE_koios ("),
+                     ("bwave_like.fixed.small.v", "    LDPE ldpe (", "    LDPE_koios ldpe (")]
+BWAVE_SOP_WIRES = ("bwave_like.fixed.small.v",
+                   "reg [`DSP_AVA_OUTPUT_WIDTH-1:0] result_reg;\n",
+                   "reg [`DSP_AVA_OUTPUT_WIDTH-1:0] result_reg;\n"
+                   "wire [`DSP_AVA_OUTPUT_WIDTH-1:0] prod_x = ax_reg * ay_reg;\n"
+                   "wire [`DSP_AVA_OUTPUT_WIDTH-1:0] prod_y = bx_reg * by_reg;\n"
+                   "wire [`DSP_AVA_OUTPUT_WIDTH-1:0] sop = prod_x + prod_y + chainin;\n")
+
+TPU_WS_CONTROL = (["matmul_16x16_systolic.clk_cnt", "matmul_16x16_systolic.done_mat_mul",
+                   "matmul_16x16_systolic.b_data_sel", "matmul_16x16_systolic.b_data_valid_ping",
+                   "matmul_16x16_systolic.b_data_valid_pong", "systolic_data_setup.a_addr",
+                   "systolic_data_setup.b_addr", "systolic_data_setup.a_mem_access",
+                   "systolic_data_setup.b_mem_access", "systolic_data_setup.a_mem_access_counter",
+                   "systolic_data_setup.b_mem_access_counter", "systolic_pe_matrix.effective_rst"]
+                  + [f"systolic_pe_matrix.b_data_sel_delay{i}" for i in range(1, 31)]
+                  + [f"systolic_pe_matrix.b_data_valid_{p}_delay0_{i}" for p in ("ping", "pong") for i in range(1, 31)])
+
+SPECS += [
+    {
+        "id": "koios_tpu_small_ws",
+        "name": "Koios TPU-like small WS",
+        "file": "tpu_like.small.ws.v",
+        "top": "matmul_16x16_systolic",
+        "koios_top": "top",
+        "top_reason": "RAMs, accumulators and APB control sit between the matmul and the real top outputs",
+        "relax_wire": "c_data_out",
+        "relax_internal": ["seq_mac.mul_out_temp"],
+        "relax_internal_add": ["seq_mac.out"],
+        "precise_internal": TPU_WS_CONTROL,
+        "precise_signals": ["pe_reset", "start_mat_mul", "num_matrices_A", "num_matrices_B",
+                            "validity_mask_a_rows", "validity_mask_a_cols_b_rows", "validity_mask_b_cols"],
+        "reset": "reset",
+        "patches": [TPU_WS_PACK_OUT],
+    },
+    {
+        "id": "koios_reduction_layer",
+        "name": "Koios reduction layer",
+        "file": "reduction_layer.v",
+        "top": "reduction_unit",
+        "koios_top": "reduction_layer",
+        "top_reason": "the real top reads its inputs from a BRAM and loops over addresses",
+        "relax_wire": "outp",
+        "relax_internal": ["processing_element.sum"],
+        "precise_signals": ["mode"],    # add / max / min select
+        "reset": "reset",
+    },
+    {
+        "id": "koios_bwave_ldpe",
+        "name": "Koios Brainwave-like fixed small LDPE",
+        "file": "bwave_like.fixed.small.v",
+        "top": "SUB_LDPE",               # LDPE only wraps one SUB_LDPE
+        "koios_top": "NPU",
+        "top_reason": "the real top feeds the LDPEs from matrix/vector register files under an instruction controller",
+        "relax_wire": "result",
+        "relax_internal": ["dsp_block_18_18_int_sop_2.prod_x", "dsp_block_18_18_int_sop_2.prod_y"],
+        "relax_internal_add": ["dsp_block_18_18_int_sop_2.sop"],
+        "precise_signals": [],
+        "reset": "reset",
+        "patches": [BWAVE_SOP_WIRES, BWAVE_SOP_NAMES, *BWAVE_LDPE_RENAME],
+    },
+]
+
+# Operand ranges: tpu_ws products <= 3 x 2 = 6, 16-term column sums <= 96 (8-bit lanes, wrap at 128);
+# reduction sums of 128 values <= 4095 (20-bit); bwave products <= 127 x 127, 8-term chains <= 129032 (32-bit).
+SITES.update({
+    "koios_tpu_small_ws": {
+        "balanced": ["seq_mac.mul_out_temp|wce<=2", "seq_mac.out|wce<=4; mred<=3%"],
+        "mul": ["seq_mac.mul_out_temp|wce<=2"],
+        "loose": ["seq_mac.mul_out_temp|wce<=4", "seq_mac.out|wce<=8; mred<=6%"],
+        "output": ["seq_mac.mul_out_temp|wce<=8", "seq_mac.out|wce<=16"],
+    },
+    "koios_reduction_layer": {
+        "balanced": ["processing_element.sum|wce<=256; mred<=3%"],
+        "mul": ["processing_element.sum|wce<=256"],
+        "loose": ["processing_element.sum|wce<=1024; mred<=6%"],
+        "output": ["processing_element.sum|wce<=4096"],
+    },
+    "koios_bwave_ldpe": {
+        "balanced": ["dsp_block_18_18_int_sop_2.prod_x|wce<=512", "dsp_block_18_18_int_sop_2.prod_y|wce<=512",
+                     "dsp_block_18_18_int_sop_2.sop|wce<=512; mred<=3%"],
+        "mul": ["dsp_block_18_18_int_sop_2.prod_x|wce<=512", "dsp_block_18_18_int_sop_2.prod_y|wce<=512"],
+        "loose": ["dsp_block_18_18_int_sop_2.prod_x|wce<=1024", "dsp_block_18_18_int_sop_2.prod_y|wce<=1024",
+                  "dsp_block_18_18_int_sop_2.sop|wce<=2048; mred<=6%"],
+        "output": ["dsp_block_18_18_int_sop_2.prod_x|wce<=2048", "dsp_block_18_18_int_sop_2.prod_y|wce<=2048",
+                   "dsp_block_18_18_int_sop_2.sop|wce<=4096"],
+    },
+})
+
+ANNOTATIONS.update({
+    "koios_tpu_small_ws": {"format": "s8x16", "quality": _quality(8), "plugin": "tpu_like_small_ws.py", "seed": 2026},
+    "koios_reduction_layer": {"format": "u20", "quality": _quality(20), "plugin": "reduction_layer.py",
+                              "seed": 2026},
+    "koios_bwave_ldpe": {"format": "u32", "quality": _quality(20), "plugin": "bwave_ldpe.py", "seed": 2026},
+})
+
 
 def suite():
     """Suite entries in the format of scripts/run_suite.py."""
