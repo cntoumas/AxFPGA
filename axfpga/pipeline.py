@@ -606,7 +606,8 @@ def _signals_record(d: "Prepared", m: Optional[Measurement]) -> Dict[str, Dict[s
         failed = m is not None and any(v.startswith(f"{x.name}: ") for v in m.violations)
         out[x.name] = {"kind": x.kind, "bound": x.bound, "metric": x.metric, "wce": float(e["wce"]),
                        "med": round(float(e["med"]), 4), "mred_pct": round(float(e["mred"]) * 100.0, 4),
-                       "er": round(float(e["er"]), 4), "pass": None if x.kind == "fallback" else not failed}
+                       "er": round(float(e["er"]), 4), "bias": round(float(e.get("bias", 0.0)), 6),
+                       "pass": None if x.kind == "fallback" else not failed}
     return out
 
 
@@ -877,10 +878,10 @@ def _report(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig, accepted: Opt
         "id": d.spec.id,
         "name": bench["name"],
         "domain": bench["domain"],
-        "top": d.top,
         # deployment width of the data operands (spec "operand_bits"): msb trims below the lane width but not
         # below this are precision scaling, not approximation
         "operand_bits": bench.get("operand_bits"),
+        "top": d.top,
         "device": d.part,
         "dsp_inference": not getattr(estimator, "nodsp", False),
         "engine": "design-space exploration",
@@ -900,15 +901,19 @@ def _report(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig, accepted: Opt
             "med": round(errs["med"], 4),
             "mred_pct": round(errs["mred"] * 100.0, 4),
             "er": round(errs["er"], 4),
-            "out_bits": out_bits,
             # signed error approx - exact on the application stream (sampled simulation, not the netlist check)
             "bias": round(float(errs.get("bias", 0.0)), 6),
             "var_ed": round(float(errs.get("var_ed", 0.0)), 6),
+            "out_bits": out_bits,
             "wce_pct": round(100.0 * errs["wce"] / ((1 << out_bits) - 1), 6) if out_bits else None,
             "domain": "application stream, relaxed output in its number format (LSB units)" + (
                 f"; WCE the larger of that and the netlist check ({accepted.netcheck['check']}), MED, MRED and ER from "
                 "the netlist check" if not fell_back and accepted.netcheck else ""),
         },
+        # signed mean error (approx - exact) per measured output port, for a later bias fold-in (plan 2.4)
+        "port_bias": ({n: round(float(e.get("bias", 0.0)), 6) for n, e in m.per_point.items()}
+                      if d.multi and not fell_back and m is not None and m.per_point
+                      else {wire: 0.0 if fell_back else round(float(errs.get("bias", 0.0)), 6)}),
         "netlist_check": (None if fell_back else ({k: accepted.netcheck[k] for k in ("check", "errors", "violations")}
                                                     if accepted.netcheck else accepted.netcheck_reason)),
         "formal": {"control_equivalence": formal_ctrl, "wce_bound": formal_wce},
