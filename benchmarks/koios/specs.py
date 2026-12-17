@@ -188,6 +188,8 @@ SPECS += [
         "top_reason": "the real top reads its inputs from a BRAM and loops over addresses",
         "relax_wire": "outp",
         "relax_internal": ["processing_element.sum"],
+        # max / min path: comparisons stay exact (the stimulus exercises only mode 0, add)
+        "precise_internal": ["processing_element.greater", "processing_element.smaller"],
         "precise_signals": ["mode"],    # add / max / min select
         "reset": "reset",
     },
