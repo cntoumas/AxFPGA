@@ -88,21 +88,37 @@ def _quality(lane_bits: int) -> str:
 # The multiplier sites carry only a WCE cap (their MRED limit rejected points the output limits allow);
 # the multiplier output tolerates more (one product, errors spread over the dot product); the accumulator is
 # stricter (its error is fed back every cycle and reaches the output undiluted).
-# Operand ranges of the stimuli: conv products <= 127 x 63 = 8001, 4-term sums <= 32004;
-# tpu products <= 7 x 3 = 21, 16-term sums <= 336 (the 8-bit output saturates at 127).
+# WCE caps as a % of the range of the measured wire under the active stimulus profile (KOIOS_STIM, see _common.py).
+# conv (16-bit lanes): mul_out range = largest product (tiny 127 x 63 = 8001, int8 127 x 127 = 16129); add_out
+# range = the 4-term sum, capped at the 16-bit lane maximum 32767 (tiny 4 x 8001 = 32004, int8 min(64516, 32767)).
+# The percentages are the legacy caps over the tiny ranges (mul 1024 / 8001 = 12.8%, add 256 / 32004 = 0.8%, ...),
+# so tiny reproduces the legacy caps and int8 scales them with the operand range.
+# tpu (8-bit lanes): both wires saturate at the 8-bit output maximum 127 in practice (int8 profile: product p99 ~24,
+# 16-term sums ~40, saturation ~0.1%), so their range is 127 in both profiles and the caps stay
+# 3.15% (4), 6.3% (8), 12.6% (16), 25.2% (32).
+_STIM = os.environ.get("KOIOS_STIM", "int8").strip() or "int8"
+_CONV_MUL = 8001 if _STIM == "tiny" else 127 * 127
+_CONV_ADD = min(4 * _CONV_MUL, 32767)
+_TPU = 127
+
+
+def _cap(pct: float, rng: int) -> int:
+    return max(1, int(pct / 100.0 * rng))     # floor: tiny gives back the legacy caps exactly
+
+
 SITES = {
     "koios_conv_layer": {
-        "balanced": ["seq_mac.mul_out|wce<=1024", "seq_mac.add_out|wce<=256; mred<=3%"],
-        "mul": ["seq_mac.mul_out|wce<=1024"],
-        "loose": ["seq_mac.mul_out|wce<=2048", "seq_mac.add_out|wce<=1024; mred<=6%"],
+        "balanced": [f"seq_mac.mul_out|wce<={_cap(12.8, _CONV_MUL)}", f"seq_mac.add_out|wce<={_cap(0.8, _CONV_ADD)}; mred<=3%"],
+        "mul": [f"seq_mac.mul_out|wce<={_cap(12.8, _CONV_MUL)}"],
+        "loose": [f"seq_mac.mul_out|wce<={_cap(25.6, _CONV_MUL)}", f"seq_mac.add_out|wce<={_cap(3.2, _CONV_ADD)}; mred<=6%"],
         # output-driven: the output SQNR/MRED decide; the sites keep only a sanity WCE cap
-        "output": ["seq_mac.mul_out|wce<=4096", "seq_mac.add_out|wce<=4096"],
+        "output": [f"seq_mac.mul_out|wce<={_cap(51.2, _CONV_MUL)}", f"seq_mac.add_out|wce<={_cap(12.8, _CONV_ADD)}"],
     },
     "koios_tpu_small_os": {
-        "balanced": ["seq_mac.mul_out_temp|wce<=4", "seq_mac.add_out|wce<=4; mred<=3%"],
-        "mul": ["seq_mac.mul_out_temp|wce<=4"],
-        "loose": ["seq_mac.mul_out_temp|wce<=8", "seq_mac.add_out|wce<=8; mred<=6%"],
-        "output": ["seq_mac.mul_out_temp|wce<=16", "seq_mac.add_out|wce<=32"],
+        "balanced": [f"seq_mac.mul_out_temp|wce<={_cap(3.15, _TPU)}", f"seq_mac.add_out|wce<={_cap(3.15, _TPU)}; mred<=3%"],
+        "mul": [f"seq_mac.mul_out_temp|wce<={_cap(3.15, _TPU)}"],
+        "loose": [f"seq_mac.mul_out_temp|wce<={_cap(6.3, _TPU)}", f"seq_mac.add_out|wce<={_cap(6.3, _TPU)}; mred<=6%"],
+        "output": [f"seq_mac.mul_out_temp|wce<={_cap(12.6, _TPU)}", f"seq_mac.add_out|wce<={_cap(25.2, _TPU)}"],
     },
 }
 SITES_PROFILE = os.environ.get("KOIOS_SITES", "").strip()   # empty: the legacy unbounded relax_internal regions
