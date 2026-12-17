@@ -138,6 +138,9 @@ def front_hypervolume(front: Sequence[Dict[str, Any]], reference: Sequence[float
     return hypervolume(pts, *[reference[i] for i in dims])
 
 
+SWEEP_OVERRUN = float(os.environ.get("AXFPGA_SWEEP_OVERRUN", "2.0"))   # sweep stops at this multiple of budget_s
+
+
 class Exploration:
     """One technique explored with one algorithm against one evaluator."""
 
@@ -166,7 +169,10 @@ class Exploration:
     def evaluate(self, genome: Dict[str, Any], phase: str = "search") -> Dict[str, Any]:
         genome = self.tech.canonical(genome)
         key = genome_key(genome)
-        if phase == "search" and self.t0 and (time.time() - self.t0) > self.budget_s and key not in self._memo:
+        over = (time.time() - self.t0) / max(self.budget_s, 1e-9) if self.t0 else 0.0
+        if self.t0 and key not in self._memo and ((phase == "search" and over > 1.0) or (phase == "sweep" and over > SWEEP_OVERRUN)):
+            # the sweep may overrun the budget (its points feed the merge step), but not without bound: on a design
+            # whose every evaluation takes most of an hour it would otherwise run for days
             # time is up inside a generation: the rest of its offspring stay unevaluated
             return {"n": None, "objectives": None, "mo_objectives": None, "feasible": False, "violation": 1e6,
                     "fitness": float("inf"), "cost": None, "skipped": True}
@@ -772,7 +778,7 @@ class Exploration:
             return sorted((r for r in self.archive if r["feasible"] and r["cost"] is not None),
                           key=lambda r: (r["fitness"], (r["errors"] or {}).get(self.primary, 0), r["n"]))
         return sorted((r for r in self.archive if r["feasible"] and r["cost"] is not None),
-                      key=lambda r: (r["cost"], r["errors"]["wce"] if r["errors"] else 0, r["n"]))
+                      key=lambda r: (r["cost"], (r["errors"] or {}).get("wce", 0), r["n"]))
 
     def front(self) -> List[Dict[str, Any]]:
         """Non-dominated feasible points on (cost, power, depth)."""
