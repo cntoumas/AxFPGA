@@ -1009,15 +1009,41 @@ def _whole_design_key(a: Attempt, goal: str) -> Tuple[Any, ...]:
     return ((depth, a.cost) if goal == "timing" else (a.cost, depth)) + (err, a.candidate)
 
 
+OVERFLOW_RATIO = 8.0
+
+
+def _msb_genes(row: Dict[str, Any]) -> Dict[str, int]:
+    """msb (range-trim) genes of a searched point: site -> depth."""
+    out: Dict[str, int] = {}
+    for site, g in (row.get("genome") or {}).items():
+        if isinstance(g, dict) and g.get("op") == "msb" and int(g.get("k") or 0) > 0:
+            out[site] = int(g["k"])
+    return out
+
+
+def _overflow(reason: str, ratio: float = OVERFLOW_RATIO) -> bool:
+    """A held-out rejection whose WCE exceeds the limit by ratio or more: an operand outside the trimmed range."""
+    for m in re.finditer(r"WCE\s*([0-9.eE+-]+)\s*>\s*([0-9.eE+-]+)", reason):
+        try:
+            if float(m.group(1)) >= ratio * max(float(m.group(2)), 1e-12):
+                return True
+        except ValueError:
+            pass
+    return False
+
+
 def _walk(rows: List[Dict[str, Any]], check, acc: Acceptance, tries: int, primary: str) -> Tuple[Optional[Attempt], Dict[str, Any]]:
     """Check points in order until one is accepted: a failed check or proof halves the error allowed for the next point."""
     out: Dict[str, Any] = {"tries": 0, "passed": False, "reasons": []}
     cap: Optional[float] = None
+    banned: Dict[str, int] = {}       # msb range trims a held-out overflow rejected: site -> lowest depth that failed
     for row in rows:
         if out["tries"] >= tries:
             break
         err = float((row.get("errors") or {}).get(primary, 0.0))
         if cap is not None and err > cap:
+            continue
+        if banned and any(banned.get(s, 1 << 30) <= k for s, k in _msb_genes(row).items()):
             continue
         out["tries"] += 1
         try:
@@ -1029,6 +1055,13 @@ def _walk(rows: List[Dict[str, Any]], check, acc: Acceptance, tries: int, primar
             out["passed"] = True
             return a, out
         out["reasons"].append(a.reason or "rejected")
+        msb = _msb_genes(row)
+        if a.gate == "held-out" and msb and _overflow(a.reason or ""):
+            # a range trim the stimulus never exercised: the held-out error is an overflow, not sampled error, so
+            # rows without these trims are tried next instead of halving the error cap
+            for site, k in msb.items():
+                banned[site] = min(k, banned.get(site, k))
+            continue
         if a.gate in ("control", "quality", "held-out", "proof"):
             cap = err / 2.0          # the search measures sampled error; a point of the same error would fail again
         elif a.gate == "netlist":    # scaled by how far the sampled error fell short of the checked one

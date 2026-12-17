@@ -169,3 +169,33 @@ def test_walk_stops_after_the_allowed_tries(tmp_path):
 def test_first_gate_follows_the_goal(goal, res, ok):
     from axfpga.acceptance import improves
     assert improves(res, dict(EXACT, logic_levels=9), goal) is ok
+
+
+def test_walk_skips_range_trims_after_a_held_out_overflow(tmp_path):
+    """A held-out overflow of an msb range trim bans that trim (same site, same or deeper) instead of halving the
+    error cap: the stimulus-exact trims would otherwise hide every point without them."""
+    from axfpga.acceptance import Attempt
+    from axfpga.pipeline import _walk
+    msb = lambda k: {"op": "msb", "k": k, "comp": "zero"}
+    rows = [{"name": "p0", "errors": {"wce": 0}, "genome": {"wire@x|msb": msb(12), "wire@y|wire": {"op": "wire", "k": 1}}},
+            {"name": "p1", "errors": {"wce": 0}, "genome": {"wire@x|msb": msb(13)}},
+            {"name": "p2", "errors": {"wce": 3}, "genome": {"wire@x|msb": msb(8), "wire@y|wire": {"op": "wire", "k": 2}}}]
+    acc = Acceptance(EXACT, Tools(synth=None, control_ok=None, measure=None, prove=lambda top, cone: ("PROVEN", "PROVEN")))
+    seen = []
+
+    def check(row, i):
+        seen.append(row["name"])
+        a = Attempt(row["name"], "raw", Path(row["name"]), tmp_path / "m.v", tmp_path / "m.json")
+        if row["name"] == "p0":
+            return a.reject("held-out", "held-out stream: WCE 703406 > 1638")
+        a.outcome = PASSED
+        return a
+
+    a, out = _walk(rows, check, acc, 5, "wce")
+    assert seen == ["p0", "p2"] and a.candidate == "p2"
+
+
+def test_walk_halves_the_cap_after_a_small_held_out_excess(tmp_path):
+    from axfpga.pipeline import _overflow
+    assert _overflow("held-out stream: WCE 703406 > 1638")
+    assert not _overflow("held-out stream: WCE 2000 > 1638")
