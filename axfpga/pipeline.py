@@ -878,6 +878,9 @@ def _report(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig, accepted: Opt
         "name": bench["name"],
         "domain": bench["domain"],
         "top": d.top,
+        # deployment width of the data operands (spec "operand_bits"): msb trims below the lane width but not
+        # below this are precision scaling, not approximation
+        "operand_bits": bench.get("operand_bits"),
         "device": d.part,
         "dsp_inference": not getattr(estimator, "nodsp", False),
         "engine": "design-space exploration",

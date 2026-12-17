@@ -136,7 +136,8 @@ def row_of(run: Path) -> Dict[str, Any]:
     row.update(sqnr_db=_sqnr(res.get("app")), mred_pct=x.get("mred_pct"), wce=x.get("wce"),
                ho_sqnr_db=_sqnr(h.get("app")), ho_mred_pct=he.get("mred_pct"), ho_wce=he.get("wce"),
                ho_ok=h.get("within_limits"), bias=full.get("bias", x.get("bias")),
-               var_ed=full.get("var_ed", x.get("var_ed")), dsp_inference=res.get("dsp_inference"))
+               var_ed=full.get("var_ed", x.get("var_ed")), dsp_inference=res.get("dsp_inference"),
+               operand_bits=res.get("operand_bits"))
     stats = run / "out" / "run_stats.json"
     if stats.exists():
         try:
@@ -173,7 +174,8 @@ def split_columns(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if all(v is None for v in g.values()):
             continue
         approx = g["full"] - g["msbonly"] if g["full"] is not None and g["msbonly"] is not None else None
-        out.append({"tag": tag, "design": design, "full": g["full"], "precision_scaling": g["msbonly"],
+        ob = next((c.get("operand_bits") for c in cs.values() if c.get("operand_bits") is not None), None)
+        out.append({"tag": tag, "design": design, "operand_bits": ob, "full": g["full"], "precision_scaling": g["msbonly"],
                     "approx_on_top": approx, "nomsb": g["nomsb"], "dsp": g["dsp"],
                     "dsp_count": (cs.get("dsp") or {}).get("approx_DSP")})
     return out
@@ -213,13 +215,13 @@ def markdown(rows: List[Dict[str, Any]], split: List[Dict[str, Any]]) -> str:
             fmt(r.get("ho_wce")), fmt(r.get("ho_ok")), fmt(r.get("bias"), 3), fmt(r.get("var_ed"), 3),
             fmt(r.get("wall_s"), 0), fmt(r.get("evaluations")), str(r.get("genome", "")).replace("|", "/")]) + " |")
     L += ["", "LUT saving split (precision scaling = `msbonly`; approximation on top = `full` - `msbonly`):", "",
-          "| tag | design | full | precision scaling | approximation on top | nomsb | dsp (DSP count) |",
-          "|---|---|---|---|---|---|---|"]
+          "| tag | design | full | precision scaling | approximation on top | nomsb | dsp (DSP count) | operand bits |",
+          "|---|---|---|---|---|---|---|---|"]
     for s in split:
         ap = s["approx_on_top"]
         L.append(f"| {s['tag']} | {s['design']} | {_pct(s['full'])} | {_pct(s['precision_scaling'])} | "
                  f"{'-' if ap is None else f'{ap:+.2f} pp'} | "
-                 f"{_pct(s['nomsb'])} | {_pct(s['dsp'])} ({fmt(s['dsp_count'])}) |")
+                 f"{_pct(s['nomsb'])} | {_pct(s['dsp'])} ({fmt(s['dsp_count'])}) | {fmt(s.get('operand_bits'))} |")
     return "\n".join(L) + "\n"
 
 

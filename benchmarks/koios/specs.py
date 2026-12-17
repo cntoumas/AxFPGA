@@ -30,6 +30,7 @@ SPECS = [
         "top": "matmul_16x16_systolic",
         "koios_top": "top",
         "top_reason": "RAMs and APB control sit between the matmul and the real top outputs",
+        "operand_bits": 8,               # int8 data in 8-bit lanes: msb trims are approximation, not precision scaling
         "relax_wire": "c_data_out",
         "relax_internal": ["seq_mac.mul_out_temp"],
         "relax_internal_add": ["seq_mac.add_out"],
@@ -46,6 +47,7 @@ SPECS = [
         "top": "matmul_4x4_systolic",
         "koios_top": "conv_layer",
         "top_reason": "RAMs and register-file control sit between the matmul and the real top outputs",
+        "operand_bits": 8,               # int8 data in 16-bit lanes: msb trims down to 8 bits are precision scaling
         "relax_wire": "c_data_out",
         "relax_internal": ["seq_mac.mul_out"],
         "relax_internal_add": ["seq_mac.add_out"],
@@ -62,6 +64,7 @@ SPECS = [
         "top": "lstm_top",
         "koios_top": "top",
         "top_reason": "the real top reads weights from RAMs; its ht_out Cone is empty",
+        "operand_bits": 16,              # Q4.12 data uses the full 16-bit lanes
         "relax_wire": "ht_out",
         "relax_internal": ["signedmul.result", "qadd2.c"],
         "dont_care": ["add_cf"],         # cell state: its error reaches ht_out, which is measured

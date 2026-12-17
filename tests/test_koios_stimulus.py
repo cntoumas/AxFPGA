@@ -49,3 +49,13 @@ def test_int8_conv_wider_than_tiny(monkeypatch):
 def test_bad_profile(monkeypatch):
     with pytest.raises(ValueError):
         _load("_common", monkeypatch, "fp32")
+
+
+def test_operand_bits_in_suite():
+    import sys
+    sys.path.insert(0, str(KOIOS))
+    spec = importlib.util.spec_from_file_location("koios_specs_t", KOIOS / "specs.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    ob = {b["id"]: b.get("operand_bits") for b in m.suite()}
+    assert ob["koios_conv_layer"] == 8 and ob["koios_tpu_small_os"] == 8 and ob["koios_lstm"] == 16
