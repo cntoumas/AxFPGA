@@ -1,4 +1,7 @@
-"""lstm (lstm_top): Q4.12 streaming gate inputs, one new sample per cycle, error of ht_out."""
+"""lstm (lstm_top): Q4.12 streaming gate inputs, one new sample per cycle, error of ht_out.
+
+KOIOS_STIM does not apply: the stream is already a quantized Q4.12 model (Gaussian weights and biases).
+"""
 
 import importlib.util as _u
 import pathlib as _p

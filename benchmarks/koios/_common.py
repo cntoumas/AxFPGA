@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import random
 from typing import Dict, List, Sequence
 
@@ -21,22 +22,46 @@ def pack(vals: Sequence[int], w: int) -> int:
     return out
 
 
+# Stimulus profile (KOIOS_STIM): "int8" (default) models a post-training-quantized int8 layer, "tiny" is the old
+# uniform small-operand stream. int8: ReLU activations, 50% zeros, the rest |N(0, act_sigma)| rounded and clipped
+# to 1..127; weights N(0, w_sigma) quantized to int8. The Koios multipliers (qmult) are UNSIGNED, so the weight
+# is fed as its magnitude |round(N(0, w_sigma))| clipped to 0..127 (the sign would live in a separate path).
+STIM = os.environ.get("KOIOS_STIM", "int8").strip() or "int8"
+if STIM not in ("int8", "tiny"):
+    raise ValueError(f"KOIOS_STIM={STIM!r}: expected int8 or tiny")
+INT8_HI = 127
+
+
+def relu_int8(rnd: random.Random, sigma: float, hi: int = INT8_HI, zeros: float = 0.5) -> int:
+    """Activation: 0 with probability zeros, else half-normal |N(0, sigma)| rounded, clipped to 1..hi."""
+    return 0 if rnd.random() < zeros else max(1, min(hi, int(round(abs(rnd.gauss(0.0, sigma))))))
+
+
+def weight_int8(rnd: random.Random, sigma: float, hi: int = INT8_HI) -> int:
+    """Unsigned-multiplier weight: magnitude of N(0, sigma) quantized to int8, clipped to 0..hi."""
+    return min(hi, int(round(abs(rnd.gauss(0.0, sigma)))))
+
+
 def relu(rnd: random.Random, hi: int, zeros: float = 0.5) -> int:
     """Activation: 0 with probability zeros, else uniform 1..hi."""
     return 0 if rnd.random() < zeros else rnd.randint(1, hi)
 
 
 def matmul_jobs(rnd: random.Random, n_jobs: int, lanes: int, dwidth: int, act_hi: int, w_hi: int, job_len: int,
-                feed: int, const: Dict[str, int]) -> List[Dict[str, int]]:
-    """Systolic matmul jobs: pe_reset pulse, start_mat_mul held for job_len cycles, operands on a_data/b_data."""
+                feed: int, const: Dict[str, int], act_sigma: float = 0.0, w_sigma: float = 0.0) -> List[Dict[str, int]]:
+    """Systolic matmul jobs: pe_reset pulse, start_mat_mul held for job_len cycles, operands on a_data/b_data.
+
+    act_sigma/w_sigma > 0 select the int8 operand model (act_hi/w_hi then clip); 0 keeps uniform 1..act_hi, 0..w_hi."""
+    act = (lambda: relu_int8(rnd, act_sigma, act_hi)) if act_sigma > 0 else (lambda: relu(rnd, act_hi))
+    wgt = (lambda: weight_int8(rnd, w_sigma, w_hi)) if w_sigma > 0 else (lambda: rnd.randint(0, w_hi))
     vecs: List[Dict[str, int]] = []
     for _ in range(n_jobs):
         vecs.append(dict(const, pe_reset=1, start_mat_mul=0))
         for c in range(job_len):
             v = dict(const, pe_reset=0, start_mat_mul=1)
             if c < feed:
-                v["a_data"] = pack([relu(rnd, act_hi) for _ in range(lanes)], dwidth)
-                v["b_data"] = pack([rnd.randint(0, w_hi) for _ in range(lanes)], dwidth)
+                v["a_data"] = pack([act() for _ in range(lanes)], dwidth)
+                v["b_data"] = pack([wgt() for _ in range(lanes)], dwidth)
             vecs.append(v)
         vecs.append(dict(const, pe_reset=0, start_mat_mul=0))
     return vecs

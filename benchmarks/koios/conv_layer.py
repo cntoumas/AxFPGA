@@ -15,10 +15,20 @@ CONST = {"validity_mask_a_rows": 0xF, "validity_mask_a_cols": 0xF, "validity_mas
          "address_stride_c": 1}
 
 
+# int8 data in 16-bit lanes. int8 profile: sigma 40 for both operands (about 1/3 of the int8 range): products
+# reach 127 x 127 = 16129, typical 4-term sums ~2000, 4-term sums reach 2^15 (16-bit saturation) with probability ~0.
+ACT_SIGMA, W_SIGMA = 40.0, 40.0
+
+
 def stimulus(stream, ctx):
-    # unsigned multiply, 16-bit saturation: 4 products of 0..127 x 0..63 stay below 2^15
-    vecs = C.matmul_jobs(C.rng_for(ctx, stream), JOBS, 4, 16, 127, 63, JOB_LEN, FEED, CONST)
-    return Stimulus(vecs, f"{JOBS} matmul jobs, activations 0 (50%) or 1..127, weights 0..63")
+    rnd = C.rng_for(ctx, stream)
+    if C.STIM == "tiny":
+        # unsigned multiply, 16-bit saturation: 4 products of 0..127 x 0..63 stay below 2^15
+        vecs = C.matmul_jobs(rnd, JOBS, 4, 16, 127, 63, JOB_LEN, FEED, CONST)
+        return Stimulus(vecs, f"{JOBS} matmul jobs, activations 0 (50%) or 1..127, weights 0..63")
+    vecs = C.matmul_jobs(rnd, JOBS, 4, 16, 127, 127, JOB_LEN, FEED, CONST, ACT_SIGMA, W_SIGMA)
+    return Stimulus(vecs, f"{JOBS} matmul jobs, int8: activations 0 (50%) or |N(0,{ACT_SIGMA:g})| in 1..127, "
+                          f"weight magnitudes |N(0,{W_SIGMA:g})| in 0..127 (unsigned qmult)")
 
 
 def power_stimulus(vectors, ctx):
