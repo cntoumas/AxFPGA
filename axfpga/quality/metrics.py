@@ -37,6 +37,18 @@ def psnr_db(e: np.ndarray, a: np.ndarray, peak: float) -> float:
     return float("inf") if mse == 0 else 10.0 * math.log10(peak * peak / mse)
 
 
+def _bias(e, a, o):
+    """Signed mean error mean(approx - exact): > 0 the approximation reads high."""
+    d = a - e
+    return float(d.mean()) if d.size else 0.0
+
+
+def _var_ed(e, a, o):
+    """Variance of the signed error (approx - exact): the part of the MSE a bias correction cannot remove."""
+    d = a - e
+    return float(d.var()) if d.size else 0.0
+
+
 def _wce(e, a, o):
     d = np.abs(e - a)
     return float(d.max()) if d.size else 0.0
@@ -106,13 +118,13 @@ def compute(name: str, e: np.ndarray, a: np.ndarray, opts: Optional[Opts] = None
 
 
 def error_stats(fmt: NumberFormat, exact_rows, approx_rows, wire: str, skip: int, extra: Sequence[str] = ()) -> Dict[str, float]:
-    """wce/med/mred/er/samples/format of one output on the decoded values, plus the requested extra metrics."""
+    """wce/med/mred/er/bias/var_ed/samples/format of one output on the decoded values, plus the requested extra metrics."""
     n = min(len(exact_rows), len(approx_rows))
     e = decoded(fmt, exact_rows, wire, skip, n)
     a = fmt.align(e, decoded(fmt, approx_rows, wire, skip, n))
     out: Dict[str, float] = {
         "wce": _wce(e, a, {}), "med": _med(e, a, {}), "mred": _mred(e, a, {}), "wcre": _wcre(e, a, {}), "er": _er(e, a, {}),
-        "samples": int(e.size), "format": str(fmt),
+        "bias": _bias(e, a, {}), "var_ed": _var_ed(e, a, {}), "samples": int(e.size), "format": str(fmt),
     }
     for name in extra:
         if name in out or name not in REGISTRY:

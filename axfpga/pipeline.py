@@ -901,6 +901,9 @@ def _report(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig, accepted: Opt
             "mred_pct": round(errs["mred"] * 100.0, 4),
             "er": round(errs["er"], 4),
             "out_bits": out_bits,
+            # signed error approx - exact on the application stream (sampled simulation, not the netlist check)
+            "bias": round(float(errs.get("bias", 0.0)), 6),
+            "var_ed": round(float(errs.get("var_ed", 0.0)), 6),
             "wce_pct": round(100.0 * errs["wce"] / ((1 << out_bits) - 1), 6) if out_bits else None,
             "domain": "application stream, relaxed output in its number format (LSB units)" + (
                 f"; WCE the larger of that and the netlist check ({accepted.netcheck['check']}), MED, MRED and ER from "
@@ -1443,7 +1446,8 @@ def _heldout(evaluator: Any, quality: QualitySpec, bench_id: str, wire: str, ski
     app["note"], app["samples"] = hctx.get("note", ""), len(hv)
     return {"samples": len(hv), "note": hctx.get("note", ""),
             "errors": {"wce": errs["wce"], "med": round(errs["med"], 4), "mred_pct": round(errs["mred"] * 100.0, 4),
-                       "er": round(errs["er"], 4)},
+                       "er": round(errs["er"], 4), "bias": round(float(errs.get("bias", 0.0)), 6),
+                       "var_ed": round(float(errs.get("var_ed", 0.0)), 6)},
             "quality": recs, "app": app, "within_limits": not fails, "violations": fails}
 
 
@@ -1473,7 +1477,8 @@ def _heldout_multi(d: Prepared, top_v: Path, sim_out: Any, key: str, cache: Dict
     if app is not None:
         app["note"], app["samples"] = hctx.get("note", ""), len(hv)
     rounded = {n: {"wce": e["wce"], "med": round(e["med"], 4), "mred_pct": round(e["mred"] * 100.0, 4),
-                   "er": round(e["er"], 4)} for n, e in per.items()}
+                   "er": round(e["er"], 4), "bias": round(float(e.get("bias", 0.0)), 6),
+                   "var_ed": round(float(e.get("var_ed", 0.0)), 6)} for n, e in per.items()}
     return {"samples": len(hv), "note": hctx.get("note", ""),
             "errors": rounded[_headline(d.signals)], "signals": rounded, "nerr": errs["nerr"],
             "quality": recs, "app": app, "within_limits": not fails, "violations": fails}

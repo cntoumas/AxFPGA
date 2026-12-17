@@ -76,18 +76,21 @@ class QualityEvaluator:
         """Phase-1 GenericEvaluator error: modular distance of the two words (no explicit axc_format)."""
         mod, half = 1 << self.width, 1 << (self.width - 1)
         n = min(len(exact), len(approx))
-        errs, mreds = [], []
+        errs, mreds, signed = [], [], []
         for e_row, a_row in zip(exact[skip:n], approx[skip:n]):
             e, a = e_row[wire] % mod, a_row[wire] % mod
             d = (e - a) % mod
             d = min(d, mod - d)
             ref = abs(e - mod if (self.signed and e >= half) else e)
             errs.append(d)
+            signed.append(d if (a - e) % mod == d else -d)        # approx - exact, shortest modular way
             if ref:
                 mreds.append(d / ref)
         k = len(errs)
         return {"wce": float(max(errs)) if k else 0.0, "med": sum(errs) / k if k else 0.0,
                 "mred": sum(mreds) / len(mreds) if mreds else 0.0, "er": sum(1 for d in errs if d) / k if k else 0.0,
+                "bias": sum(signed) / k if k else 0.0,
+                "var_ed": sum(x * x for x in signed) / k - (sum(signed) / k) ** 2 if k else 0.0,
                 "samples": k, "format": "signed" if self.signed else "unsigned"}
 
     def error_stats(self, bench_id: str, exact, approx, wire: str, skip: int) -> Dict[str, float]:

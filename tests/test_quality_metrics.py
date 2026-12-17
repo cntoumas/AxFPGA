@@ -156,3 +156,20 @@ def test_wrap_flag_is_for_twos_complement_only():
     with pytest.raises(QualityError):
         NumberFormat.parse("u8w")
     assert NumberFormat.parse("s8wq3").frac == 3
+
+
+def test_bias_and_var_ed():
+    from axfpga.quality import NumberFormat as _NF
+    from axfpga.quality.metrics import error_stats as _es
+    from axfpga.explore.evaluate import error_metrics as _em
+    import numpy as _np
+    fmt = _NF.parse("s").bind(8, "y")
+    ex = [{"y": v} for v in (10, 20, 30, 40)]
+    ap = [{"y": v} for v in (12, 22, 29, 41)]            # errors +2 +2 -1 +1
+    s = _es(fmt, ex, ap, "y", 0)
+    assert s["bias"] == pytest.approx(1.0)
+    assert s["var_ed"] == pytest.approx(1.5)            # mean of (1,1,-2,0)^2
+    m = _em(_np.array([10., 20, 30, 40]), _np.array([12., 22, 29, 41]), 8)
+    assert m["bias"] == pytest.approx(1.0) and m["var_ed"] == pytest.approx(1.5)
+    z = _es(fmt, ex, ex, "y", 0)
+    assert z["bias"] == 0.0 and z["var_ed"] == 0.0

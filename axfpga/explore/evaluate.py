@@ -125,6 +125,7 @@ def error_metrics(e: np.ndarray, a: np.ndarray, width: int) -> Dict[str, float]:
         "mse": mse,
         "rmse": math.sqrt(mse),
         "bias": float(d.mean()) if ad.size else 0.0,
+        "var_ed": float(d.var()) if ad.size else 0.0,
         "samples": int(ad.size),
     }
 
