@@ -195,7 +195,8 @@ class Exploration:
                "luts": rec.get("luts"), "ffs": rec.get("ffs"), "dsps": rec.get("dsps"),
                "carry4": rec.get("carry4"),
                "errors": rec.get("errors"), "violation": rec.get("violation"), "violations": rec.get("violations"),
-               "fitness": self.ev.fitness(rec), "eval_s": rec.get("eval_s"), "t": round(time.time() - self.t0, 2)}
+               "fitness": self.ev.fitness(rec), "eval_s": rec.get("eval_s"), "err_s": rec.get("err_s"), "synth_s": rec.get("synth_s"),
+               "power_s": rec.get("power_s"), "t": round(time.time() - self.t0, 2)}
         with self._lock:
             self._memo[key] = row
             self.archive.append(row)

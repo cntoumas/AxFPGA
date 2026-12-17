@@ -63,6 +63,12 @@ class GoalMixin:
 
     def configure(self, goal: str, primary: str, depth_slack: int = 0) -> None:
         self.goal, self.primary, self.depth_slack = goal, primary, depth_slack
+        # candidate power only when something reads it: power goals, the scalar goals (their fitness averages cost,
+        # power and depth) and PMOTS (power is one of its objectives). AXFPGA_CAND_POWER=1/0 forces it.
+        force = os.environ.get("AXFPGA_CAND_POWER", "auto").strip().lower()
+        alg = os.environ.get("AXFPGA_ALGORITHM", "").strip().upper()
+        self.cand_power = (force not in ("0", "off", "no") if force in ("0", "off", "no", "1", "on", "yes") else
+                           not (str(goal).startswith("lut_") and alg != "PMOTS"))
         self.metric = WCE_GOALS.get(goal)
         if self.metric:
             if self.base.get(self.metric) is None:
@@ -308,7 +314,10 @@ class ConeEvaluator(GoalMixin):
             rec = {"luts": c["total_luts"], "dsps": c["dsps"], "carry4": c["carry4"], "brams": c.get("brams", 0),
                    "muxf": c.get("muxf", 0), "ffs": c.get("ffs", 0), "cost": cost(c), "depth": c.get("logic_levels"),
                    "power_mw": None, "synth_s": float(c.get("synth_time_sec") or 0.0), "dsp_packing": c.get("dsp_packing")}
+            t_pow = time.time()
             try:
+                if tag != "exact" and not getattr(self, "cand_power", True):
+                    return rec
                 if ctx is not None:
                     kw = dict(ctx.sim_kw, vectors=self.design_power_vectors or ctx.vectors[:POWER_VECTORS],
                               outputs=[o for o in ctx.sim_kw["outputs"] if not o[0].startswith("axm_")])
@@ -317,6 +326,7 @@ class ConeEvaluator(GoalMixin):
                               outputs=[(self._port(n), i["width"]) for n, i in self.iface["outputs"].items()])
                 ps = run_vector_sim([map_v], work_dir=mdir, vcd=True, tag=f"p{uid}", **kw)
                 rec["power_mw"] = estimate_dynamic_power(map_j, top, ps["vcd"], ps["cycles"])["dynamic_power_mw"]
+                rec["power_s"] = round(time.time() - t_pow, 2)
             except Exception as exc:
                 with self._lock:
                     self.power_failures += 1
@@ -455,6 +465,7 @@ endmodule
             if vals is not None and self.fmt_wrap:
                 vals = NumberFormat("s", self.fmt_width, wrap=True).align(self.exact_vals, vals)
             errs = None if vals is None else error_metrics(self.exact_vals, vals, self.fmt_width)
+        err_s = round(time.time() - t0, 3)
         if errs is None:
             rec = {"ok": False, "feasible": False, "errors": None, "violation": 1e6, "violations": ["does not simulate"],
                    "cost": None, "luts": None, "dsps": None, "carry4": None}
@@ -469,6 +480,7 @@ endmodule
                 except Exception as exc:
                     rec.update(ok=False, feasible=False, violations=[f"synthesis failed: {exc}"[:200]], violation=1e6)
         rec["key"] = key
+        rec["err_s"] = err_s
         rec["eval_s"] = round(time.time() - t0, 3)
         with self._lock:
             self._memo[key] = rec
