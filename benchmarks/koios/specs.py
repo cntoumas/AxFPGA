@@ -191,6 +191,10 @@ REDUCTION_CLEAR = [
      "module processing_element_acc" + _PE_BODY + "\n\nmodule rounding( i_data, o_data );"),
 ]
 
+# reduction tree pipeline registers (stage s holds 2^(s-1) PE outputs): relaxed regions with no limit of their own, so
+# the Cone runs through them into the adder tree (an unrelaxed register would make its whole fan-in precise)
+REDUCTION_REGS = [f"reduction_unit.compute{i}_out_stage{s}_reg" for s in range(1, 8) for i in range(2 ** (s - 1))]
+
 # spmv Big_Channel: name the product and the accumulator sum, and bring every lane's running row sum (wr_data)
 # out as one bus acc_out (lane i = channel i), the measured output.
 SPMV_SITES = [
@@ -247,7 +251,7 @@ SPECS += [
         "top_reason": "the real top reads its inputs from a BRAM and loops over addresses",
         "relax_wire": "outp",
         "operand_bits": 16,
-        "relax_internal": ["processing_element.sum"],
+        "relax_internal": ["processing_element.sum", *REDUCTION_REGS],
         # precise_internal would freeze the whole fan-in (the tree): the comparisons (max / min, never exercised by
         # the mode-0 stimulus) and the feedback PE (outp + tree sum, own module) stay exact inside the Cone instead,
         # so no error recirculates through the accumulator and max / min are not cut for free
@@ -308,7 +312,7 @@ SITES.update({
         "balanced": ["processing_element.sum|wce<=256; mred<=3%"],
         "mul": ["processing_element.sum|wce<=256"],
         "loose": ["processing_element.sum|wce<=1024; mred<=6%"],
-        "output": ["processing_element.sum|wce<=65536"],
+        "output": ["processing_element.sum|wce<=65536", *REDUCTION_REGS],
     },
     "koios_spmv": {
         "mul": ["Channel.prod|wce<=4096"],
