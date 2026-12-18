@@ -85,6 +85,7 @@ def expose_existing(design_v: Path, top: str, wires: Dict[str, str], out_v: Path
         if w is not None:
             _add_port(m, point, ys.SigSpec(w))
             found[point] = w.width
+    m.fixup_ports()                                      # register the new ports before opt_clean
     ys.run_pass("opt_clean", d)
     _write(d, m, out)
     return out, found

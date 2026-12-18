@@ -75,3 +75,16 @@ def test_precise_cone_input_takes_only_the_range_trim(tmp_path):
     _, m = core.load(str(src), "c")
     ops = {s["id"]: s["ops"] for s in list_sites(m, "y") if s["kind"] == "wire"}
     assert ops == {"wire@a": ["wire", "msb"], "wire@fb": ["msb"]}
+
+
+def test_expose_existing_keeps_new_ports(tmp_path):
+    from axfpga.expose import expose_existing, port_name
+    from axfpga.activity_power import run_vector_sim
+    src = tmp_path / "t.v"
+    src.write_text("module sub(input [3:0] a, output [4:0] y); wire [4:0] s = a + 1; assign y = s; endmodule\n"
+                   "module t(input [3:0] a, output [4:0] y); sub u(.a(a), .y(y)); endmodule\n")
+    out, found = expose_existing(src, "t", {"u.s": "u.s", "u.nope": "u.nope"}, tmp_path / "x.v")
+    assert found == {"u.s": 5}
+    kw = dict(top="t", inputs=[("a", 4)], outputs=[(port_name("u.s"), 5)], work_dir=tmp_path / "sim", use_cache=False)
+    rows = run_vector_sim([out], vectors=[{"a": 3}, {"a": 15}], tag="x", **kw)["outputs"]
+    assert [r[port_name("u.s")] for r in rows] == [4, 16]
