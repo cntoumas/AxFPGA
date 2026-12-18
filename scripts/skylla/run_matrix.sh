@@ -6,6 +6,7 @@
 #   dsp      all techniques incl. msb, DSP inference on (no --nodsp)
 #   dspnomsb all techniques except msb, DSP inference on
 #   share    no search: scripts/koios_share.py (total vs cone LUT, nodsp and dsp) for the design
+#   twostage exact msb stage (AXFPGA_MSB_STAGE=1), then every technique except msb on the trimmed design, -nodsp
 # Concurrency: at most MAXJOBS runs at once (default CORES / INNER = 80 / 8 = 10), each with --inner-jobs INNER,
 # so the 80 cores are used without oversubscription. Runs are queued in DESIGNS-major order.
 # Every env var a run sees is written out explicitly in the generated script (see --dry-run).
@@ -31,7 +32,7 @@ ALL_TECH=trunc,msb,loa,lpa,nibble,ppg,ppl,csd,trunc_reg
 NOMSB_TECH=${ALL_TECH//msb,/}
 # caller overrides passed through to every run (a config's own setting wins for AXFPGA_TECHNIQUES)
 PASS=$(for v in KOIOS_SQNR_DB KOIOS_MRED_PCT KOIOS_WCE_PCT KOIOS_STIM AXFPGA_TIE AXFPGA_ALGORITHM AXFPGA_BUDGET_S \
-               AXFPGA_MERGE AXFPGA_BIAS_FOLD; do [ -n "${!v:-}" ] && printf 'export %s=%q\n' "$v" "${!v}"; done; true)
+               AXFPGA_MERGE AXFPGA_BIAS_FOLD AXFPGA_SWEEP_LIMIT AXFPGA_FRONT_POINTS; do [ -n "${!v:-}" ] && printf 'export %s=%q\n' "$v" "${!v}"; done; true)
 [ -n "${BUDGET_FE:-}" ] && PASS+=$'\n'"export AXFPGA_BUDGET_FE=$BUDGET_FE"
 
 config_env() {   # config -> "ENV=.. ENV=..|suite flags" ; unknown config: exit 1
@@ -42,7 +43,8 @@ config_env() {   # config -> "ENV=.. ENV=..|suite flags" ; unknown config: exit 
         dsp)      echo "AXFPGA_TECHNIQUES=$ALL_TECH|" ;;
         dspnomsb) echo "AXFPGA_TECHNIQUES=$NOMSB_TECH|" ;;
         share)    echo "|share" ;;
-        *) echo "unknown config '$1' (full nomsb msbonly dsp dspnomsb share)" >&2; return 1 ;;
+        twostage) echo "AXFPGA_MSB_STAGE=1 AXFPGA_TECHNIQUES=$NOMSB_TECH|--nodsp" ;;
+        *) echo "unknown config '$1' (full nomsb msbonly dsp dspnomsb share twostage)" >&2; return 1 ;;
     esac
 }
 

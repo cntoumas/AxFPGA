@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
-CONFIGS = ("full", "nomsb", "msbonly", "dsp", "dspnomsb", "share")
+CONFIGS = ("full", "nomsb", "msbonly", "dsp", "dspnomsb", "share", "twostage")
 RES = (("luts", "LUT"), ("carry4", "CARRY4"), ("ffs", "FF"), ("muxf", "MUXF"), ("dsps", "DSP"), ("brams", "BRAM"))
 FAIL_RE = re.compile(r"^(Traceback|[\w.]*(Error|Exception): |Killed|== .* exit \d+)|\bout of memory\b")
 
@@ -144,6 +144,14 @@ def row_of(run: Path) -> Dict[str, Any]:
             row["wall_s"] = json.loads(stats.read_text()).get("wall_s")
         except (json.JSONDecodeError, OSError):
             pass
+    ms = res.get("msb_stage") or {}
+    if ms.get("trimmed"):                                # two-stage run: the exact msb stage before the search
+        for k, lab in RES:
+            row[f"msb_{lab}"] = ms["trimmed"].get(k)
+        row.update(msb_bits=ms.get("bits"), msb_given_back=ms.get("bits_given_back"), msb_result=ms.get("result"),
+                   msb_s=ms.get("time_s"))
+    elif ms:
+        row["msb_result"] = ms.get("result")
     row["evaluations"] = _find(res.get("exploration") or {}, "evaluations")
     row["genome"] = genome_summary(res)
     return row
@@ -222,6 +230,22 @@ def markdown(rows: List[Dict[str, Any]], split: List[Dict[str, Any]]) -> str:
         L.append(f"| {s['tag']} | {s['design']} | {_pct(s['full'])} | {_pct(s['precision_scaling'])} | "
                  f"{'-' if ap is None else f'{ap:+.2f} pp'} | "
                  f"{_pct(s['nomsb'])} | {_pct(s['dsp'])} ({fmt(s['dsp_count'])}) | {fmt(s.get('operand_bits'))} |")
+    two = [r for r in rows if r.get("msb_result") is not None]
+    if two:
+        L += ["", "Two-stage runs (exact msb stage, then approximation on the trimmed design): original -> msb -> final;"
+              " savings vs the original design.", "",
+              "| tag | design | config | " + " | ".join(f"{lab} orig->msb->final" for _, lab in RES)
+              + " | LUT msb | LUT final | approx on top of msb | msb bits (given back) | SQNR dB | MRED % | HO SQNR dB | msb stage |",
+              "|" + "---|" * (len(RES) + 11)]
+        for r in two:
+            trio = lambda lab: f"{fmt(r.get('exact_' + lab))}->{fmt(r.get('msb_' + lab))}->{fmt(r.get('approx_' + lab))}"
+            e, m, a = r.get("exact_LUT"), r.get("msb_LUT"), r.get("approx_LUT")
+            pm = None if not (e and m is not None) else 100.0 * (e - m) / e
+            pa = None if not (m and a is not None) else 100.0 * (m - a) / m
+            L.append(f"| {r['tag']} | {r['design']} | {r['config']} | " + " | ".join(trio(lab) for _, lab in RES)
+                     + f" | {_pct(pm)} | {_pct(r.get('saving_LUT_pct'))} | {_pct(pa)} | {fmt(r.get('msb_bits'))} "
+                     f"({fmt(r.get('msb_given_back'))}) | {fmt(r.get('sqnr_db'), 1)} | {fmt(r.get('mred_pct'), 3)} | "
+                     f"{fmt(r.get('ho_sqnr_db'), 1)} | {str(r.get('msb_result')).replace('|', '/')} |")
     return "\n".join(L) + "\n"
 
 
