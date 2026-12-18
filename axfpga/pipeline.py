@@ -894,7 +894,8 @@ def _msb_stage(d: Prepared, acc: Acceptance, attempts: List[Attempt]) -> Tuple[O
                 sum(depths.values()))
     given: Dict[str, int] = {}
     passed: Optional[Attempt] = None
-    for rnd in range(3):
+    guarded = False
+    for rnd in range(4):
         info["rounds"] = rnd + 1
         if not depths:
             info["result"] = "nothing to trim"
@@ -936,9 +937,16 @@ def _msb_stage(d: Prepared, acc: Acceptance, attempts: List[Attempt]) -> Tuple[O
         for sid, b in back.items():
             given[sid] = given.get(sid, 0) + b
         logger.info("[msb stage] held-out error: %d bit(s) given back on %d site(s)", sum(back.values()), len(back))
-        if not back:
+        if not back and guarded:
             info["result"] = "held-out error not explained by the ranges"
             break
+        if not back:                                     # no measured overflow: one guard bit back on every site
+            for sid in depths:
+                given[sid] = given.get(sid, 0) + 1
+            depths = {sid: k - 1 for sid, k in depths.items() if k > 1}
+            guarded = True
+            info["guard_bit"] = True
+            logger.info("[msb stage] held-out error not explained by the ranges: one guard bit on every site")
     info.update(depths=depths, given_back=given, bits=sum(depths.values()), bits_given_back=sum(given.values()),
                 time_s=round(time.time() - t0, 1))
     if passed is not None:
