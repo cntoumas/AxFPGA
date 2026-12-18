@@ -14,18 +14,21 @@ import numpy as np
 from axfpga.quality import sqnr_db
 
 SAMPLES = 600
+SIGMA = 40.0                         # int8 profile of the conv layer: about 1/3 of the int8 range
 
 
 def stimulus(stream, ctx):
-    # unsigned 8-bit lanes (zero-padded in the DSP): x = matrix (weights), y = vector (ReLU activations)
+    # unsigned 8-bit lanes (zero-padded in the DSP): x = matrix (weight magnitudes |N(0, 40)|), y = vector (ReLU
+    # activations, 50% zeros)
     rnd = C.rng_for(ctx, stream)
     vecs = []
     for _ in range(SAMPLES):
-        vecs.append({"ax": C.pack([rnd.randint(0, 127) for _ in range(4)], 8),
-                     "bx": C.pack([rnd.randint(0, 127) for _ in range(4)], 8),
-                     "ay": C.pack([C.relu(rnd, 127) for _ in range(4)], 8),
-                     "by": C.pack([C.relu(rnd, 127) for _ in range(4)], 8)})
-    return Stimulus(vecs, f"{SAMPLES} operand sets, weights 0..127, activations 0 (50%) or 1..127")
+        vecs.append({"ax": C.pack([C.weight_int8(rnd, SIGMA) for _ in range(4)], 8),
+                     "bx": C.pack([C.weight_int8(rnd, SIGMA) for _ in range(4)], 8),
+                     "ay": C.pack([C.relu_int8(rnd, SIGMA) for _ in range(4)], 8),
+                     "by": C.pack([C.relu_int8(rnd, SIGMA) for _ in range(4)], 8)})
+    return Stimulus(vecs, f"{SAMPLES} operand sets, int8: weight magnitudes |N(0,{SIGMA:g})| in 0..127, "
+                          f"activations 0 (50%) or |N(0,{SIGMA:g})| in 1..127")
 
 
 def power_stimulus(vectors, ctx):

@@ -153,6 +153,65 @@ BWAVE_SOP_WIRES = ("bwave_like.fixed.small.v",
                    "wire [`DSP_AVA_OUTPUT_WIDTH-1:0] prod_y = bx_reg * by_reg;\n"
                    "wire [`DSP_AVA_OUTPUT_WIDTH-1:0] sop = prod_x + prod_y + chainin;\n")
 
+# reduction_unit: the real FSM resets the unit between jobs; a `clear` input does the same in the open-loop stimulus.
+# The feedback PE (outp + tree) gets its own module so it stays exact while the 127 tree PEs are relaxed.
+_PE_BODY = """(
+  A, B, OUT, MODE
+);
+parameter IN_DWIDTH = 16;
+parameter OUT_DWIDTH = 4;
+input [IN_DWIDTH-1:0] A;
+input [IN_DWIDTH-1:0] B;
+output [OUT_DWIDTH-1:0] OUT;
+input [1:0] MODE;
+
+wire [OUT_DWIDTH-1:0] greater;
+wire [OUT_DWIDTH-1:0] smaller;
+wire [OUT_DWIDTH-1:0] sum;
+
+assign greater = (A>B) ? A : B;
+assign smaller = (A<B) ? A : B;
+assign sum = A + B;
+
+assign OUT = (MODE==0) ? sum : 
+             (MODE==1) ? greater :
+             smaller;
+
+endmodule
+"""
+REDUCTION_CLEAR = [
+    ("reduction_layer.v", "  mode,\n  outp\n);", "  mode,\n  clear,\n  outp\n);"),
+    ("reduction_layer.v", "  input [1:0] mode;\n  output [`DWIDTH+`LOGDWIDTH-1 : 0] outp;",
+     "  input [1:0] mode;\n  input clear;\n  output [`DWIDTH+`LOGDWIDTH-1 : 0] outp;"),
+    ("reduction_layer.v", "  always @(posedge clk) begin\n    if (reset) begin\n      outp <= 0;",
+     "  always @(posedge clk) begin\n    if (reset || clear) begin\n      outp <= 0;"),
+    ("reduction_layer.v", "  processing_element #(`DWIDTH+`LOGDWIDTH,`DWIDTH+`LOGDWIDTH) compute0_stage0(",
+     "  processing_element_acc #(`DWIDTH+`LOGDWIDTH,`DWIDTH+`LOGDWIDTH) compute0_stage0("),
+    ("reduction_layer.v", "module rounding( i_data, o_data );",
+     "module processing_element_acc" + _PE_BODY + "\n\nmodule rounding( i_data, o_data );"),
+]
+
+# spmv Big_Channel: name the product and the accumulator sum, and bring every lane's running row sum (wr_data)
+# out as one bus acc_out (lane i = channel i), the measured output.
+SPMV_SITES = [
+    ("spmv.v", "\treg [`MULT_BITS-1:0] mult;\n",
+     "\treg [`MULT_BITS-1:0] mult;\n\twire [`MULT_BITS-1:0] prod = vec_val * mat_val;\n"),
+    ("spmv.v", "\t\t\tmult <= vec_val * mat_val;", "\t\t\tmult <= prod;"),
+    ("spmv.v", "\treg [`MULT_BITS-1:0] wr_data;\n",
+     "\treg [`MULT_BITS-1:0] wr_data;\n\twire [`MULT_BITS-1:0] acc_next = wr_data + mult_out;\n"
+     "\tassign acc_sum = wr_data;\n"),
+    ("spmv.v", "\t\t\t\t\twr_data <= wr_data + mult_out;", "\t\t\t\t\twr_data <= acc_next;"),
+    ("spmv.v", "\toutput reg done\n\t);", "\toutput reg done,\n\toutput [`MULT_BITS-1:0] acc_sum\n\t);"),
+    ("spmv.v", "\tinput out_rd_en,\n\n\toutput done\n\t);",
+     "\tinput out_rd_en,\n\n\toutput done,\n\toutput [`MULT_BITS-1:0] acc_sum\n\t);"),
+    ("spmv.v", "\t\t\t\t\t.done(done)\t\t\t\n\t);", "\t\t\t\t\t.done(done),\n\t\t\t\t\t.acc_sum(acc_sum)\n\t);"),
+    ("spmv.v", "\tinput [`NUM_CHANNEL-1:0] out_rd_en,\n\n\toutput [`NUM_CHANNEL-1:0] done\n);",
+     "\tinput [`NUM_CHANNEL-1:0] out_rd_en,\n\n\toutput [`NUM_CHANNEL-1:0] done,\n"
+     "\toutput [`MULT_BITS * `NUM_CHANNEL -1:0] acc_out\n);"),
+] + [("spmv.v", f".done(done[{i}])", f".done(done[{i}]), .acc_sum(acc_out[{i + 1}*`MULT_BITS-1:{i}*`MULT_BITS])")
+     for i in range(32)]
+SPMV_FIFO = ["generic_fifo_sc_a.wp", "generic_fifo_sc_a.rp", "generic_fifo_sc_a.gb"]
+
 TPU_WS_CONTROL = (["matmul_16x16_systolic.clk_cnt", "matmul_16x16_systolic.done_mat_mul",
                    "matmul_16x16_systolic.b_data_sel", "matmul_16x16_systolic.b_data_valid_ping",
                    "matmul_16x16_systolic.b_data_valid_pong", "systolic_data_setup.a_addr",
@@ -187,11 +246,16 @@ SPECS += [
         "koios_top": "reduction_layer",
         "top_reason": "the real top reads its inputs from a BRAM and loops over addresses",
         "relax_wire": "outp",
+        "operand_bits": 16,
         "relax_internal": ["processing_element.sum"],
-        # max / min path: comparisons stay exact (the stimulus exercises only mode 0, add)
-        "precise_internal": ["processing_element.greater", "processing_element.smaller"],
-        "precise_signals": ["mode"],    # add / max / min select
+        # max / min path: comparisons stay exact (the stimulus exercises only mode 0, add); the feedback PE
+        # (outp + tree sum) is its own module and stays exact, so no error recirculates through the accumulator
+        "precise_internal": ["processing_element.greater", "processing_element.smaller",
+                             "processing_element_acc.sum", "processing_element_acc.greater",
+                             "processing_element_acc.smaller"],
+        "precise_signals": ["mode", "clear"],    # add / max / min select, per-job clear
         "reset": "reset",
+        "patches": REDUCTION_CLEAR,
     },
     {
         "id": "koios_bwave_ldpe",
@@ -200,6 +264,7 @@ SPECS += [
         "top": "SUB_LDPE",               # LDPE only wraps one SUB_LDPE
         "koios_top": "NPU",
         "top_reason": "the real top feeds the LDPEs from matrix/vector register files under an instruction controller",
+        "operand_bits": 8,               # int8 data zero-padded to the 18x19 DSP inputs: msb trims are precision scaling
         "relax_wire": "result",
         "relax_internal": ["dsp_block_18_18_int_sop_2.prod_x", "dsp_block_18_18_int_sop_2.prod_y"],
         "relax_internal_add": ["dsp_block_18_18_int_sop_2.sop"],
@@ -207,10 +272,31 @@ SPECS += [
         "reset": "reset",
         "patches": [BWAVE_SOP_WIRES, BWAVE_SOP_NAMES, *BWAVE_LDPE_RENAME],
     },
+    {
+        "id": "koios_spmv",
+        "name": "Koios SpMV channels",
+        "file": "spmv.v",
+        "top": "Big_Channel",
+        "koios_top": "spmv",
+        "top_reason": "the real top loads 4096-entry matrix RAMs and a vector buffer before the 32 channels run",
+        "operand_bits": 8,               # int8 matrix and vector values, 16-bit products and row sums
+        "relax_wire": "acc_out",
+        "relax_internal": ["Channel.prod", "Accumulator.acc_next"],
+        # handshakes, row tracking and FIFO pointers stay exact: data never reaches control
+        "precise_internal": SPMV_FIFO + ["Channel.mult_wr_en", "Channel.vec_val_rd_en_reg", "Channel.mat_val_rd_en_reg",
+                                         "Accumulator.first_read", "Accumulator.wr_addr", "Accumulator.wr_en",
+                                         "Accumulator.last", "Accumulator.done", "Accumulator.row_id_rd_en_reg",
+                                         "Accumulator.mult_rd_en_reg", "Accumulator.wr_addr_delay"],
+        "precise_signals": ["start", "fetcher_done", "mat_val_empty", "vec_val_empty", "row_id_empty", "out_rd_en",
+                            "row_id"],
+        "reset": "rst",
+        "patches": SPMV_SITES,
+    },
 ]
 
 # Operand ranges: tpu_ws products <= 3 x 2 = 6, 16-term column sums <= 96 (8-bit lanes, wrap at 128);
-# reduction sums of 128 values <= 4095 (20-bit); bwave products <= 127 x 127, 8-term chains <= 129032 (32-bit).
+# reduction job sums of 1024 values stay below 2^20; bwave products <= 127 x 127, 8-term chains <= 129032 (17 bits
+# of the 32-bit result); spmv products <= 127 x 127 and 8-element row sums in 16-bit lanes.
 SITES.update({
     "koios_tpu_small_ws": {
         "balanced": ["seq_mac.mul_out_temp|wce<=2", "seq_mac.out|wce<=4; mred<=3%"],
@@ -222,7 +308,11 @@ SITES.update({
         "balanced": ["processing_element.sum|wce<=256; mred<=3%"],
         "mul": ["processing_element.sum|wce<=256"],
         "loose": ["processing_element.sum|wce<=1024; mred<=6%"],
-        "output": ["processing_element.sum|wce<=4096"],
+        "output": ["processing_element.sum|wce<=65536"],
+    },
+    "koios_spmv": {
+        "mul": ["Channel.prod|wce<=4096"],
+        "output": ["Channel.prod|wce<=8192", "Accumulator.acc_next|wce<=16384"],
     },
     "koios_bwave_ldpe": {
         "balanced": ["dsp_block_18_18_int_sop_2.prod_x|wce<=512", "dsp_block_18_18_int_sop_2.prod_y|wce<=512",
@@ -239,7 +329,8 @@ ANNOTATIONS.update({
     "koios_tpu_small_ws": {"format": "s8x16", "quality": _quality(8), "plugin": "tpu_like_small_ws.py", "seed": 2026},
     "koios_reduction_layer": {"format": "u20", "quality": _quality(20), "plugin": "reduction_layer.py",
                               "seed": 2026},
-    "koios_bwave_ldpe": {"format": "u32", "quality": _quality(20), "plugin": "bwave_ldpe.py", "seed": 2026},
+    "koios_bwave_ldpe": {"format": "u32", "quality": _quality(17), "plugin": "bwave_ldpe.py", "seed": 2026},
+    "koios_spmv": {"format": "u16x32", "quality": _quality(16), "plugin": "spmv.py", "seed": 2026},
 })
 
 

@@ -1,4 +1,4 @@
-"""reduction_layer (reduction_unit): 128-input add tree, mode 0 (add), one new input vector per cycle."""
+"""reduction_layer (reduction_unit): 128-input add tree into an accumulator, mode 0 (add), jobs of several input vectors."""
 
 import importlib.util as _u
 import pathlib as _p
@@ -13,15 +13,24 @@ import numpy as np
 
 from axfpga.quality import sqnr_db
 
-SAMPLES = 600
+JOBS, JOB_LEN, FLUSH = 40, 8, 9      # vectors per job, then zero cycles until the 8-stage pipeline has drained
 N = 128
+SIGMA = 1000.0
 
 
 def stimulus(stream, ctx):
-    # unsigned 16-bit inputs, 20-bit sum: 128 values of 0..4095 (half zero) stay below 2^20
+    # unsigned 16-bit inputs, 50% zeros, the rest |N(0, 1000)| clipped to 1..4095; the unit sums JOB_LEN vectors into
+    # its 20-bit accumulator (a job sum of 1024 values averages ~400k, far below 2^20), then a clear starts the next job
     rnd = C.rng_for(ctx, stream)
-    vecs = [dict({f"inp{i}": C.relu(rnd, 4095) for i in range(N)}, mode=0) for _ in range(SAMPLES)]
-    return Stimulus(vecs, f"{SAMPLES} vectors of {N} inputs, 0 (50%) or 1..4095, mode add")
+    vecs = []
+    for _ in range(JOBS):
+        vecs.append(dict({f"inp{i}": 0 for i in range(N)}, mode=0, clear=1))
+        for _ in range(JOB_LEN):
+            vecs.append(dict({f"inp{i}": C.relu_int8(rnd, SIGMA, 4095) for i in range(N)}, mode=0, clear=0))
+        for _ in range(FLUSH):
+            vecs.append(dict({f"inp{i}": 0 for i in range(N)}, mode=0, clear=0))
+    return Stimulus(vecs, f"{JOBS} jobs of {JOB_LEN} vectors x {N} inputs, 0 (50%) or |N(0,{SIGMA:g})| in 1..4095, "
+                          "mode add, clear between jobs")
 
 
 def power_stimulus(vectors, ctx):

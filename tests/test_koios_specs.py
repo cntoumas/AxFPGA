@@ -54,3 +54,20 @@ def test_plugin_stimulus(spec, monkeypatch):
     assert p.stimulus(SEED_TUNING, ctx).vectors == st.vectors
     assert p.stimulus(SEED_HELDOUT, ctx).vectors != st.vectors
     assert callable(p.metric)
+
+
+@pytest.mark.parametrize("spec", [s for s in SPECS.SPECS if s.get("patches")], ids=lambda s: s["id"])
+def test_patched_source_elaborates(spec, tmp_path):
+    import shutil
+    import subprocess
+    src = SPECS.KOIOS_ROOT / spec["file"]
+    if not src.is_file() or shutil.which("iverilog") is None:
+        pytest.skip("Koios source or iverilog missing")
+    text = src.read_text()
+    for _name, old, new in spec["patches"]:
+        text = text.replace(old, new)
+    out = tmp_path / spec["file"]
+    out.write_text(text)
+    r = subprocess.run(["iverilog", "-g2012", "-s", spec["top"], "-o", str(tmp_path / "a.vvp"), str(out)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-1500:]
