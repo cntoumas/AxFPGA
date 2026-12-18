@@ -105,3 +105,6 @@ def test_exact_wires_hold_their_driver_and_take_only_msb(tmp_path, monkeypatch):
     assert sum(s["kind"] == "add" for s in held.values()) == 1 and not any(s["kind"] == "cmp" for s in held.values())
     assert held["wire@pe.sum"]["ops"] == ["wire", "msb"] and held["wire@fb.sum"]["ops"] == ["msb"]
     assert free["wire@fb.sum"]["ops"] == ["wire", "msb"]
+    monkeypatch.setenv("AXFPGA_EXACT_WIRES", "")
+    monkeypatch.setenv("AXFPGA_EXACT_KINDS", "cmp")
+    assert [s["kind"] for s in list_sites(m, "y") if s["kind"] in ("add", "cmp")] == ["add", "add"]

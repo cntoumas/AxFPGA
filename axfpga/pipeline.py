@@ -95,6 +95,7 @@ class DesignSpec:
     precise_internal: List[str] = field(default_factory=list)   # "module.wire": kept exact with its fan-in
     exact_wires: List[str] = field(default_factory=list)   # Cone wire names ("inst.wire"): stay in the Cone, but the
                               # adder / multiplier driving them is not a site and the wire takes only the exact msb trim
+    exact_kinds: List[str] = field(default_factory=list)   # site kinds kept exact in the Cone (e.g. "cmp")
     through_registers: bool = True    # arithmetic behind internal registers may be approximated when the run
                               # asks for it (RunConfig.through_registers)
     signals: Optional[List[Any]] = None   # RelaxedSignal list of annotated sources; relax_wire/bound: the first bounded
@@ -491,8 +492,19 @@ def _prepare(spec: DesignSpec, estimator: FpgaEstimator, cfg: RunConfig, work_di
                              fold_resets=bool(bench.get("relax_internal"))).extract_safe_cone(
             submod_tag=f"{top_mod}_axc_cone_0", out_submod_path=cone_v, out_top_path=shell_v, out_meta_path=meta_json)
 
+    def free_arith() -> bool:
+        """Some arithmetic site of the Cone is open to the search (exact_wires drivers do not count)."""
+        if not any(t in ARITH for t in meta.get("cell_types") or {}):
+            return False
+        if not (spec.exact_wires or spec.exact_kinds) or not cone_v.exists():
+            return True
+        from axfpga.explore.ops import list_sites
+        from axfpga.operators import core
+        _, m = core.load(str(cone_v), meta["submodule_module"])
+        return any(x["kind"] not in ("wire", "out") for x in list_sites(m, None))
+
     meta = extract(through)
-    if not through and spec.through_registers and not any(t in ARITH for t in meta.get("cell_types") or {}):
+    if not through and spec.through_registers and not free_arith():
         logger.info("the Cone holds no arithmetic: the arithmetic behind internal registers is searched too")
         through = True
         meta = extract(True)
@@ -789,15 +801,17 @@ def run_design(spec: Union[DesignSpec, Dict[str, Any]], estimator: FpgaEstimator
     if not isinstance(spec, DesignSpec):
         spec = DesignSpec.from_dict(spec)
     cfg = config or RunConfig.from_env()
-    prev = os.environ.get("AXFPGA_EXACT_WIRES")
-    os.environ["AXFPGA_EXACT_WIRES"] = ",".join(spec.exact_wires)   # read by ops.list_sites, also in subprocesses
+    keys = {"AXFPGA_EXACT_WIRES": spec.exact_wires, "AXFPGA_EXACT_KINDS": spec.exact_kinds}
+    prev = {k: os.environ.get(k) for k in keys}
+    os.environ.update({k: ",".join(v) for k, v in keys.items()})   # read by ops.list_sites, also in subprocesses
     try:
         return _run_design(spec, estimator, cfg, work_dir, evaluator, cone_estimator)
     finally:
-        if prev is None:
-            os.environ.pop("AXFPGA_EXACT_WIRES", None)
-        else:
-            os.environ["AXFPGA_EXACT_WIRES"] = prev
+        for k, v in prev.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 def _run_design(spec, estimator, cfg, work_dir, evaluator, cone_estimator) -> Dict[str, Any]:

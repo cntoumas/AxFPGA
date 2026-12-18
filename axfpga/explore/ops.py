@@ -92,8 +92,9 @@ def _drives(module, cell) -> list:
 def list_sites(module, out_wire: Optional[str] = None, max_wire_sites: int = MAX_WIRE_SITES) -> List[Dict[str, Any]]:
     """Arithmetic, wire and output sites of the cone."""
     exact = _exact_wires(module)
-    held = {sid for sid, cell, _k in core._site_cells(module)
-            if any(b.wire is not None and b.wire.name.str() in exact for b in _drives(module, cell))}
+    kinds = {x.strip() for x in os.environ.get("AXFPGA_EXACT_KINDS", "").split(",") if x.strip()}
+    held = {sid for sid, cell, k in core._site_cells(module)
+            if k in kinds or any(b.wire is not None and b.wire.name.str() in exact for b in _drives(module, cell))}
     sites = []
     for s in core.list_sites(module, out_wire):
         if s["id"] in held:                              # an exact_wires adder / multiplier stays exact

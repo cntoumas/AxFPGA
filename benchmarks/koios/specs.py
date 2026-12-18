@@ -251,7 +251,8 @@ SPECS += [
         # precise_internal would freeze the whole fan-in (the tree): the comparisons (max / min, never exercised by
         # the mode-0 stimulus) and the feedback PE (outp + tree sum, own module) stay exact inside the Cone instead,
         # so no error recirculates through the accumulator and max / min are not cut for free
-        "exact_wires": ["greater", "smaller", "compute0_stage0.sum", "compute0_stage0.B"],
+        "exact_wires": ["greater", "smaller", "compute0_stage0.sum", "compute0_stage0.B", "outp"],
+        "exact_kinds": ["cmp"],
         "precise_signals": ["mode", "clear"],    # add / max / min select, per-job clear
         "reset": "reset",
         "patches": REDUCTION_CLEAR,
