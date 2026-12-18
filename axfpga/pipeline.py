@@ -42,7 +42,7 @@ from axfpga.quality.stimulus import SEED_TUNING
 from axfpga.quality.attrs import WireQuality
 from axfpga.quality.formats import NumberFormat
 from axfpga.quality.metrics import error_stats as decoded_error_stats
-from axfpga.expose import expose_cone_ports, expose_existing, expose_probe_shell, expose_wires, port_name
+from axfpga.expose import expose_probe_design, expose_cone_ports, expose_existing, expose_probe_shell, expose_wires, port_name
 from axfpga.signals import METRIC_KEY, _single, bounded, flat_errors, flat_limits, signals_from_meta
 from axfpga.reintegrator import Reintegrator
 from axfpga.verifier import FormalControlVerifier, FormalWceVerifier, MiterVerifier
@@ -1099,9 +1099,9 @@ def _design_probe(d: Prepared, work: Path) -> DesignProbe:
         internal = [x for x in d.signals if x.kind == "internal"]
         plain = shell
         if internal:
-            exposed = expose_probe_shell(plain, d.cone_v, d.top, module,
-                                         {x.name: x.cone_ports[0] for x in internal if x.cone_ports},
-                                         {x.name: x.name for x in internal if not x.cone_ports}, work / "probe_shell.v")
+            exposed = expose_probe_design(top_v, d.top, module,
+                                          {x.name: x.cone_ports[0] for x in internal if x.cone_ports},
+                                          {x.name: x.name for x in internal if not x.cone_ports}, work / "probe_shell.v")
             shell = Path(shutil.copy(exposed, work / "sim_shell.v"))
         points = [{"name": x.name, "key": port_name(x.name) if x.kind == "internal" else x.name, "width": x.width,
                    "format": str(d.evaluators[x.name].fmt if x.name in d.evaluators else NumberFormat("u").bind(x.width, x.name))}

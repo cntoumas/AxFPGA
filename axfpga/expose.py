@@ -111,6 +111,37 @@ def expose_cone_ports(design_v: Path, top: str, cone_module: str, ports: Dict[st
     return _cached(design_v, out, build, top=top, cone=cone_module, ports=sorted(ports.items()), mode="cone")
 
 
+def expose_probe_design(design_v: Path, top: str, cone_module: str, ports: Dict[str, str], names: Dict[str, str],
+                        out_v: Path) -> Path:
+    """expose_probe_shell built from the hierarchical design in one Yosys session (no flat shell read back)."""
+    out = _out(out_v)
+
+    def build() -> None:
+        from pyosys import libyosys as ys
+        d = ys.Design()
+        text = Path(design_v).read_text(errors="ignore")
+        lib = "read_verilog -lib +/xilinx/cells_sim.v; " if any(p in text for p in _PRIMS) else ""
+        ys.run_pass(f"{lib}read_verilog -sv {design_v}; hierarchy -check -top {top}; setattr -unset keep_hierarchy; "
+                    f"setattr -mod -set keep_hierarchy 1 {cone_module}; proc; flatten; opt_clean", d)
+        m = d.module(ys.IdString("\\" + top))
+        inst = next((c for c in m.cells_.values() if c.type.str().lstrip("\\") == cone_module), None)
+        for point, port in ports.items():
+            if inst is None or not inst.hasPort(ys.IdString("\\" + port)):
+                raise KeyError(f"{cone_module} instance has no port {port!r}")
+            _add_port(m, point, inst.getPort(ys.IdString("\\" + port)))
+        for point, wire in names.items():
+            w = m.wire(ys.IdString("\\" + wire))
+            if w is None:
+                raise KeyError(f"measured wire {wire!r} not in the design")
+            _add_port(m, point, ys.SigSpec(w))
+        m.fixup_ports()
+        ys.run_pass(f"delete {cone_module}", d)
+        ys.run_pass(f"write_verilog -noattr {out}", d)
+
+    return _cached(design_v, out, build, top=top, cone=cone_module, ports=sorted(ports.items()),
+                   names=sorted(names.items()), mode="probe_design")
+
+
 def expose_probe_shell(shell_v: Path, cone_v: Path, top: str, cone_module: str, ports: Dict[str, str],
                        names: Dict[str, str], out_v: Path) -> Path:
     """Probe shell (Cone instance, no Cone module) with points exposed by Cone port or by shell wire name."""
