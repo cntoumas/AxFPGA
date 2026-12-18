@@ -822,9 +822,9 @@ def _wire_ors(d: Prepared, top_v: Path, inst: str, names: List[str], vectors, wo
     exposed, found = expose_existing(top_v, d.top, pts, work / f"{tag}_ranges.v")
     if not found:
         return {}
-    norm = _normalize_rtl(exposed, d.top, work / f"{tag}_ranges_norm.v")
     kw = dict(d.sim_kw, outputs=[(port_name(p), w) for p, w in found.items()], work_dir=work)
-    rows = run_vector_sim([norm], vectors=vectors, tag=f"msb_{tag}", **kw)["outputs"]
+    # the exposed copy is already elaborated and flattened by Yosys: simulated as is (no second normalization)
+    rows = run_vector_sim([exposed], vectors=vectors, tag=f"msb_{tag}", **kw)["outputs"]
     return msb.or_values(rows, {p: port_name(p) for p in found}, d.skip)
 
 

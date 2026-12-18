@@ -100,9 +100,11 @@ def list_sites(module, out_wire: Optional[str] = None, max_wire_sites: int = MAX
                     fan += 1
         if fan == 0:
             continue
+        # an axc_precise wire (a Cone input cut at an exact signal) keeps its value: only the exact range trim
+        precise = w.has_attribute(_id("\\axc_precise"))
         wires.append({"id": f"wire@{n.lstrip(chr(92))}", "kind": "wire", "y_width": w.width, "a": None, "b": None,
                       "max_k": w.width - 1, "max_msb": w.width - 1, "weight": w.width * fan, "fanout": fan,
-                      "port": bool(w.port_input), "ops": ["wire", "msb"]})
+                      "port": bool(w.port_input), "ops": ["msb"] if precise else ["wire", "msb"]})
     wires.sort(key=lambda s: (-s["weight"], s["id"]))
     return sites + wires[:max_wire_sites]
 

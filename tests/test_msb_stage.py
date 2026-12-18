@@ -64,3 +64,14 @@ def test_trimmed_cone_is_exact_on_its_stream(tmp_path):
     assert trimmed == exact
     wide = [{"a": 200, "b": 3}]
     assert run_vector_sim([cut], vectors=wide, tag="w", **kw)["outputs"] != run_vector_sim([src], vectors=wide, tag="we", **kw)["outputs"]
+
+
+def test_precise_cone_input_takes_only_the_range_trim(tmp_path):
+    from axfpga.operators import core
+    from axfpga.explore.ops import list_sites
+    src = tmp_path / "c.v"
+    src.write_text("module c(input [7:0] a, (* axc_precise *) input [7:0] fb, output [8:0] y);\n"
+                   "  assign y = a + fb;\nendmodule\n")
+    _, m = core.load(str(src), "c")
+    ops = {s["id"]: s["ops"] for s in list_sites(m, "y") if s["kind"] == "wire"}
+    assert ops == {"wire@a": ["wire", "msb"], "wire@fb": ["msb"]}
