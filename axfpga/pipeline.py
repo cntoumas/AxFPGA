@@ -93,6 +93,8 @@ class DesignSpec:
                               # error is still measured on relax_wire; "module.wire|<axc_quality>": a site with
                               # its own limits, measured on the wire
     precise_internal: List[str] = field(default_factory=list)   # "module.wire": kept exact with its fan-in
+    exact_wires: List[str] = field(default_factory=list)   # Cone wire names ("inst.wire"): stay in the Cone, but the
+                              # adder / multiplier driving them is not a site and the wire takes only the exact msb trim
     through_registers: bool = True    # arithmetic behind internal registers may be approximated when the run
                               # asks for it (RunConfig.through_registers)
     signals: Optional[List[Any]] = None   # RelaxedSignal list of annotated sources; relax_wire/bound: the first bounded
@@ -787,6 +789,18 @@ def run_design(spec: Union[DesignSpec, Dict[str, Any]], estimator: FpgaEstimator
     if not isinstance(spec, DesignSpec):
         spec = DesignSpec.from_dict(spec)
     cfg = config or RunConfig.from_env()
+    prev = os.environ.get("AXFPGA_EXACT_WIRES")
+    os.environ["AXFPGA_EXACT_WIRES"] = ",".join(spec.exact_wires)   # read by ops.list_sites, also in subprocesses
+    try:
+        return _run_design(spec, estimator, cfg, work_dir, evaluator, cone_estimator)
+    finally:
+        if prev is None:
+            os.environ.pop("AXFPGA_EXACT_WIRES", None)
+        else:
+            os.environ["AXFPGA_EXACT_WIRES"] = prev
+
+
+def _run_design(spec, estimator, cfg, work_dir, evaluator, cone_estimator) -> Dict[str, Any]:
     d = _prepare(spec, estimator, cfg, work_dir, evaluator)
     acc = Acceptance(d.exact_res, _tools(d, estimator, cfg), cfg.goal, cfg.depth_slack)
     attempts: List[Attempt] = []

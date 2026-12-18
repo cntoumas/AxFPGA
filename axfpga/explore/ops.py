@@ -60,10 +60,44 @@ def _wire_driven_bits(module) -> set:
     return out
 
 
+def _exact_wires(module) -> set:
+    """Cone wire names (with the backslash) listed in AXFPGA_EXACT_WIRES: exact name or hierarchical suffix."""
+    names = [x.strip().lstrip("\\") for x in os.environ.get("AXFPGA_EXACT_WIRES", "").split(",") if x.strip()]
+    out = set()
+    for name, _w in module.wires_.items():
+        n = name.str().lstrip("\\")
+        if any(n == x or n.endswith("." + x) for x in names):
+            out.add(name.str())
+    return out
+
+
+def _drives(module, cell) -> list:
+    """Bits the cell output Y reaches through plain connections (the named wires it drives)."""
+    ys = _ys()
+    y = cell.getPort(_id("\\Y")).to_sigbit_vector()
+    seen, todo = list(y), list(y)
+    rev = {}
+    for lhs, rhs in module.connections():
+        for lb, rb in zip(lhs.to_sigbit_vector(), rhs.to_sigbit_vector()):
+            rev.setdefault(rb, []).append(lb)
+    while todo:
+        b = todo.pop()
+        for nb in rev.get(b, []):
+            if nb not in seen:
+                seen.append(nb)
+                todo.append(nb)
+    return seen
+
+
 def list_sites(module, out_wire: Optional[str] = None, max_wire_sites: int = MAX_WIRE_SITES) -> List[Dict[str, Any]]:
     """Arithmetic, wire and output sites of the cone."""
+    exact = _exact_wires(module)
+    held = {sid for sid, cell, _k in core._site_cells(module)
+            if any(b.wire is not None and b.wire.name.str() in exact for b in _drives(module, cell))}
     sites = []
     for s in core.list_sites(module, out_wire):
+        if s["id"] in held:                              # an exact_wires adder / multiplier stays exact
+            continue
         s = dict(s)
         if s["kind"] == "out":
             s["ops"] = ["out"]
@@ -101,7 +135,7 @@ def list_sites(module, out_wire: Optional[str] = None, max_wire_sites: int = MAX
         if fan == 0:
             continue
         # an axc_precise wire (a Cone input cut at an exact signal) keeps its value: only the exact range trim
-        precise = w.has_attribute(_id("\\axc_precise"))
+        precise = w.has_attribute(_id("\\axc_precise")) or n in exact
         wires.append({"id": f"wire@{n.lstrip(chr(92))}", "kind": "wire", "y_width": w.width, "a": None, "b": None,
                       "max_k": w.width - 1, "max_msb": w.width - 1, "weight": w.width * fan, "fanout": fan,
                       "port": bool(w.port_input), "ops": ["msb"] if precise else ["wire", "msb"]})

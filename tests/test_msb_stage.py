@@ -88,3 +88,20 @@ def test_expose_existing_keeps_new_ports(tmp_path):
     kw = dict(top="t", inputs=[("a", 4)], outputs=[(port_name("u.s"), 5)], work_dir=tmp_path / "sim", use_cache=False)
     rows = run_vector_sim([out], vectors=[{"a": 3}, {"a": 15}], tag="x", **kw)["outputs"]
     assert [r[port_name("u.s")] for r in rows] == [4, 16]
+
+
+def test_exact_wires_hold_their_driver_and_take_only_msb(tmp_path, monkeypatch):
+    from axfpga.operators import core
+    from axfpga.explore.ops import list_sites
+    src = tmp_path / "c.v"
+    src.write_text("module c(input [7:0] a, input [7:0] b, input [8:0] acc, output [9:0] y);\n"
+                   "  wire [8:0] \\pe.sum = a + b;\n  wire \\pe.greater = a > b;\n"
+                   "  wire [9:0] \\fb.sum = \\pe.sum + acc;\n  assign y = \\pe.greater ? \\fb.sum : 10'd0;\nendmodule\n")
+    _, m = core.load(str(src), "c")
+    free = {s["id"]: s for s in list_sites(m, "y")}
+    monkeypatch.setenv("AXFPGA_EXACT_WIRES", "fb.sum,greater")
+    held = {s["id"]: s for s in list_sites(m, "y")}
+    assert sum(s["kind"] == "add" for s in free.values()) == 2 and sum(s["kind"] == "cmp" for s in free.values()) == 1
+    assert sum(s["kind"] == "add" for s in held.values()) == 1 and not any(s["kind"] == "cmp" for s in held.values())
+    assert held["wire@pe.sum"]["ops"] == ["wire", "msb"] and held["wire@fb.sum"]["ops"] == ["msb"]
+    assert free["wire@fb.sum"]["ops"] == ["wire", "msb"]
