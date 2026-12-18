@@ -32,7 +32,7 @@ MIGRATE_EVERY = 3                    # island NSGA-II: generations between migra
 MUTATION = float(os.environ.get("AXFPGA_MUTATION", "").strip() or 0)   # per-gene mutation probability (0: pymoo default)
 NO_ENUM = os.environ.get("AXFPGA_NO_ENUM", "").strip() == "1"   # run the search algorithm even where the space fits the budget
 MIGRANTS = 4                         # front points each island sends to the next one
-SWEEP_LIMIT = 96
+SWEEP_LIMIT = int(os.environ.get("AXFPGA_SWEEP_LIMIT", "").strip() or 96)   # one-site genomes tried before the search
 MERGE = os.environ.get("AXFPGA_MERGE", "1").strip().lower() not in ("0", "false", "no", "off")
 WATCHDOG_GRACE_S = 120
 PMOTS_WALKERS = 4                    # cooperating tabu walkers sharing one Pareto archive

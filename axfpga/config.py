@@ -104,6 +104,7 @@ class RunConfig:
     ppg_partial: bool = False                 # per-instance genes count cells in weight order (partial anti-diagonals)
     ppg_comp: str = "none"                    # "quarter": dropped cells may be tied to 1 for a quarter of their weight
     ppg_shapes: str = "diag"                  # "diag+rows": per-instance genes may also drop runs of partial-product rows
+    msb_stage: bool = False                   # exact msb trimming of the Cone wires before the search (msb leaves the search)
 
     def __post_init__(self) -> None:
         if self.goal not in GOALS:
@@ -140,6 +141,8 @@ class RunConfig:
             kw["no_exact_fallback"] = env["AXFPGA_NO_EXACT_FALLBACK"].strip() not in ("0", "false", "no", "off")
         if env.get("AXFPGA_STACK", "").strip():
             kw["stack"] = env["AXFPGA_STACK"].strip() not in ("0", "false", "no", "off")
+        if env.get("AXFPGA_MSB_STAGE", "").strip():
+            kw["msb_stage"] = env["AXFPGA_MSB_STAGE"].strip() not in ("0", "false", "no", "off")
         if env.get("AXFPGA_PPG_PARTIAL", "").strip():
             kw["ppg_partial"] = env["AXFPGA_PPG_PARTIAL"].strip() not in ("0", "false", "no", "off")
         if env.get("AXFPGA_THROUGH_REGISTERS", "").strip():

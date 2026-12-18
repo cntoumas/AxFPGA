@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -29,7 +30,8 @@ from axfpga.explore.design import DesignEvaluator
 from axfpga.explore.evaluate import LOWER_METRICS, WCE_GOALS, ConeEvaluator, error_metrics, remap
 from axfpga.explore.probe import SHELL_FILE, DesignProbe, write_probe_shell
 from axfpga.explore.search import pareto
-from axfpga.explore.stage import GOAL_ORDER, explore, explore_cone, goal_key
+from axfpga.explore import msb_stage as msb
+from axfpga.explore.stage import GOAL_ORDER, explore, explore_cone, goal_key, list_cone_sites
 from axfpga.explore.techniques import PpgDesignTechnique, RegTechnique
 from axfpga.netsim import MappedNetlist, OutputSpec, Unsupported, check_errors
 from axfpga.parallel import yosys_serialized
@@ -40,7 +42,7 @@ from axfpga.quality.stimulus import SEED_TUNING
 from axfpga.quality.attrs import WireQuality
 from axfpga.quality.formats import NumberFormat
 from axfpga.quality.metrics import error_stats as decoded_error_stats
-from axfpga.expose import expose_cone_ports, expose_probe_shell, expose_wires, port_name
+from axfpga.expose import expose_cone_ports, expose_existing, expose_probe_shell, expose_wires, port_name
 from axfpga.signals import METRIC_KEY, _single, bounded, flat_errors, flat_limits, signals_from_meta
 from axfpga.reintegrator import Reintegrator
 from axfpga.verifier import FormalControlVerifier, FormalWceVerifier, MiterVerifier
@@ -795,8 +797,129 @@ def run_design(spec: Union[DesignSpec, Dict[str, Any]], estimator: FpgaEstimator
     else:
         if goal_cost(cfg.goal) == "power_mw":
             acc.exact_res = dict(d.exact_res, power_mw=exact_power)
+        msb_a, msb_info = None, None
+        if cfg.msb_stage:
+            msb_a, msb_info = _msb_stage(d, acc, attempts)
+            if cfg.techniques and "msb" in cfg.techniques:
+                cfg = dataclasses.replace(cfg, techniques=tuple(t for t in cfg.techniques if t != "msb"))
+            if msb_a is not None:
+                d.cone_v = msb_a.cone_v                      # the search starts from the trimmed Cone
+                acc.exact_res = dict(msb_a.res)                 # stage 2 must save beyond the trimmed design
         accepted, fallback_reason, exploration = _explore_stage(d, cfg, acc, estimator, cone_est, attempts)
-    return _report(d, estimator, cfg, accepted, fallback_reason, exploration, attempts)
+        if msb_a is not None and accepted is None:
+            logger.info("[msb stage] no approximation beats the trimmed design: it is the result")
+            accepted, fallback_reason = acc.prove(msb_a), None
+            msb_info["result"] = "trimmed design kept"
+    rec = _report(d, estimator, cfg, accepted, fallback_reason, exploration, attempts)
+    if cfg.msb_stage:
+        rec["msb_stage"] = msb_info
+    return rec
+
+
+def _wire_ors(d: Prepared, top_v: Path, inst: str, names: List[str], vectors, work: Path, tag: str) -> Dict[str, int]:
+    """OR of every value each Cone wire takes in one simulation of top_v (the Cone an instance named inst)."""
+    pts = {n: f"{inst}.{n}" for n in names}
+    exposed, found = expose_existing(top_v, d.top, pts, work / f"{tag}_ranges.v")
+    if not found:
+        return {}
+    norm = _normalize_rtl(exposed, d.top, work / f"{tag}_ranges_norm.v")
+    kw = dict(d.sim_kw, outputs=[(port_name(p), w) for p, w in found.items()], work_dir=work)
+    rows = run_vector_sim([norm], vectors=vectors, tag=f"msb_{tag}", **kw)["outputs"]
+    return msb.or_values(rows, {p: port_name(p) for p in found}, d.skip)
+
+
+def _zero_error(m: Optional[Dict[str, Any]], per: Optional[Dict[str, Dict[str, float]]] = None) -> bool:
+    """Every measured point has WCE 0."""
+    if m is None:
+        return False
+    if per:
+        return all(float(e.get("wce", 1)) == 0 for e in per.values())
+    return float(m.get("wce", 1)) == 0
+
+
+def _msb_stage(d: Prepared, acc: Acceptance, attempts: List[Attempt]) -> Tuple[Optional[Attempt], Dict[str, Any]]:
+    """Exact range trimming of every Cone wire: the MSBs never set on the selection stream are tied to 0, checked on
+    the whole design (error 0 on the selection and held-out streams; bits given back where the held-out stream needs
+    them). Returns the passed attempt of the trimmed design, or None."""
+    t0 = time.time()
+    info: Dict[str, Any] = {"depths": {}, "given_back": {}, "rounds": 0, "result": None, "exact": figures(d.exact_res)}
+    if not (d.has_cone and d.shell_v.exists()):
+        info["result"] = "no Cone"
+        return None, info
+    work = d.work / "msb_stage"
+    work.mkdir(parents=True, exist_ok=True)
+    module = d.meta.get("submodule_module") or f"{d.top}_{d.top}_axc_cone_0"
+    inst = d.meta.get("submodule_instance") or module
+    try:
+        sites = msb.msb_sites(list_cone_sites(d.cone_v, module, None, work / "sites", parts=1 << 20, gate_sites="off"))
+        exact_top = work / "exact_reintegrated.v"
+        _reintegrate(d.bench, work, d.shell_v, d.cone_v, d.cone_v, exact_top)
+        names = sorted({n for s in sites for n in msb.members(s)})
+        ors = _wire_ors(d, exact_top, inst, names, d.vectors, work, "tuning")
+    except Exception as exc:
+        logger.warning("[msb stage] range measurement failed: %s", exc)
+        info["result"] = f"range measurement failed: {exc}"[:300]
+        return None, info
+    depths = msb.trim_depths(sites, ors)
+    info.update(sites=len(sites), measured=len(ors))
+    logger.info("[msb stage] %d wire site(s), %d measured, %d trimmed (%d bits)", len(sites), len(ors), len(depths),
+                sum(depths.values()))
+    given: Dict[str, int] = {}
+    passed: Optional[Attempt] = None
+    for rnd in range(3):
+        info["rounds"] = rnd + 1
+        if not depths:
+            info["result"] = "nothing to trim"
+            break
+        vdir = work / f"round{rnd}"
+        try:
+            cone_t = msb.apply_to_cone(d.cone_v, module, msb.genome(depths), vdir)
+            shutil.copy(cone_t, vdir / "msb_cone.v")
+            top_t = vdir / "final_top.v"
+            _reintegrate(d.bench, vdir, d.shell_v, d.cone_v, vdir / "msb_cone.v", top_t)
+        except Exception as exc:
+            info["result"] = f"trimming failed: {exc}"[:300]
+            break
+        a = acc.check(top_t, f"msb stage: {len(depths)} wire(s), {sum(depths.values())} bits", "msb", vdir,
+                      f"msb_{rnd}", vdir / "msb_cone.v", info={"technique": "msb_stage", "genome": msb.genome(depths)})
+        attempts.append(a)
+        if a.gate == "savings":
+            info["result"] = f"no savings: {a.reason}"[:300]
+            break
+        tuned = a.measured.errs if a.measured is not None else None
+        if not _zero_error(tuned, a.measured.per_point if a.measured is not None else None):
+            info["result"] = f"not exact on the selection stream ({a.reason or tuned})"[:300]
+            logger.warning("[msb stage] %s", info["result"])
+            break
+        ho = a.heldout
+        if ho is None or _zero_error(ho.get("errors"), ho.get("signals")):
+            if a.outcome == PASSED:
+                passed = a
+                info["result"] = "trimmed" if ho is not None else "trimmed (no held-out stream)"
+            else:
+                info["result"] = f"rejected: {a.reason}"[:300]
+            break
+        built = d.evaluator.build_heldout(d.spec.id) if hasattr(d.evaluator, "build_heldout") else None
+        if built is None:
+            info["result"] = "held-out error but no held-out stream to measure"
+            break
+        h_ors = _wire_ors(d, exact_top, inst, names, built[0], work, f"heldout{rnd}")
+        depths, back = msb.give_back(depths, sites, h_ors)
+        for sid, b in back.items():
+            given[sid] = given.get(sid, 0) + b
+        logger.info("[msb stage] held-out error: %d bit(s) given back on %d site(s)", sum(back.values()), len(back))
+        if not back:
+            info["result"] = "held-out error not explained by the ranges"
+            break
+    info.update(depths=depths, given_back=given, bits=sum(depths.values()), bits_given_back=sum(given.values()),
+                time_s=round(time.time() - t0, 1))
+    if passed is not None:
+        r = passed.res
+        info["trimmed"] = {"luts": r["total_luts"], "carry4": r["carry4"], "muxf": r.get("muxf", 0), "ffs": r["ffs"],
+                           "dsps": r["dsps"], "brams": r.get("brams", 0)}
+        logger.info("[msb stage] LUT %d -> %d, CARRY4 %d -> %d, FF %d -> %d in %.0fs", d.exact_res["total_luts"],
+                    r["total_luts"], d.exact_res["carry4"], r["carry4"], d.exact_res["ffs"], r["ffs"], info["time_s"])
+    return passed, info
 
 
 def _report(d: Prepared, estimator: FpgaEstimator, cfg: RunConfig, accepted: Optional[Attempt],
@@ -1213,7 +1336,7 @@ def _explore_stage(d: Prepared, cfg: RunConfig, acc: Acceptance, estimator: Fpga
             cev.configure(cfg.goal, primary, cfg.depth_slack)
             cev.parts = int(d.meta.get("parts") or 1)
             if cev.cost_scope == "design":
-                cev.gate_ref = figures(d.exact_res)         # in-context costs compare with the real exact design
+                cev.gate_ref = figures(acc.exact_res)       # in-context costs compare with the design to beat
             summary, rows = explore_cone(cev, d.cone_v, d.cone_meta, ex_dir / "main", cfg, float(bench["bound"]), primary)
             if summary is not None:
                 summary["error_measure"] = probe.describe if probe is not None else "Cone output, random vectors"

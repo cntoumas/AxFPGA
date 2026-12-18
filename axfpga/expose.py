@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Tuple
 
 from axfpga import cache
 
@@ -70,6 +70,23 @@ def expose_wires(design_v: Path, top: str, wires: Dict[str, str], out_v: Path) -
         _write(d, m, out)
 
     return _cached(design_v, out, build, top=top, wires=sorted(wires.items()), mode="wires")
+
+
+def expose_existing(design_v: Path, top: str, wires: Dict[str, str], out_v: Path) -> Tuple[Path, Dict[str, int]]:
+    """Like expose_wires, but points whose wire is not in the flattened design are skipped; returns point -> width."""
+    from pyosys import libyosys as ys
+    out = _out(out_v)
+    d, _ = _read(design_v, top)
+    ys.run_pass("flatten", d)
+    m = d.module(ys.IdString("\\" + top))
+    found: Dict[str, int] = {}
+    for point, wire in wires.items():
+        w = m.wire(ys.IdString("\\" + wire))
+        if w is not None:
+            _add_port(m, point, ys.SigSpec(w))
+            found[point] = w.width
+    _write(d, m, out)
+    return out, found
 
 
 def expose_cone_ports(design_v: Path, top: str, cone_module: str, ports: Dict[str, str], out_v: Path) -> Path:

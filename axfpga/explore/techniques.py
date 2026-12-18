@@ -98,14 +98,17 @@ class Technique:
             yield {gene["site"]: dict(v) for gene, v in zip(self.genes, combo) if v is not None}
 
     def single_site_genomes(self, ks_per_site: int = 2) -> List[Dict[str, Any]]:
-        """One-site genomes: every operator of every site at depth 1, then at a deeper setting."""
-        out = [{g["site"]: {"op": op, "k": 1, "comp": "zero"}} for g in self.genes for op, mk in self.ops_of(g) if mk >= 1]
-        if ks_per_site >= 2:
-            for g in self.genes:
-                for op, mk in self.ops_of(g):
-                    k = max(1, (mk + 1) // 2)
-                    if 1 < k <= mk:
-                        out.append({g["site"]: {"op": op, "k": k, "comp": "zero"}})
+        """One-site genomes, heaviest site first: each operator at depth 1, then at a deeper setting, so a cut list
+        drops the lightest sites rather than every deeper setting."""
+        out = []
+        for g in sorted(self.genes, key=lambda g: -(g.get("weight") or 0)):
+            for op, mk in self.ops_of(g):
+                if mk < 1:
+                    continue
+                out.append({g["site"]: {"op": op, "k": 1, "comp": "zero"}})
+                k = max(1, (mk + 1) // 2)
+                if ks_per_site >= 2 and 1 < k <= mk:
+                    out.append({g["site"]: {"op": op, "k": k, "comp": "zero"}})
         return out
 
     def canonical(self, genome: Dict[str, Any]) -> Dict[str, Any]:
@@ -152,7 +155,8 @@ class JointTechnique(Technique):
                 continue
             self.sites.append(s)
             self.genes.append({"site": s["id"], "ops": ops, "op": ops[0][0], "max_k": max(mk for _, mk in ops),
-                               "comp": any(op in COMP_OPS for op, _ in ops), "kind": s["kind"], "width": s.get("y_width")})
+                               "comp": any(op in COMP_OPS for op, _ in ops), "kind": s["kind"], "width": s.get("y_width"),
+                               "weight": s.get("weight") or 0})
         if len(self.genes) > max_sites:
             # the output site first, then the heaviest sites
             ranked = sorted(range(len(self.genes)), key=lambda i: (self.sites[i]["kind"] != "out",
@@ -163,7 +167,7 @@ class JointTechnique(Technique):
         if stack:
             # one gene per operator of a site: depth 0 leaves the operator out, so the search picks any combination
             self.genes = [{"site": f"{g['site']}{STACK}{op}", "base": g["site"], "op": op, "max_k": mk,
-                           "comp": op in COMP_OPS, "kind": g["kind"], "width": g["width"]}
+                           "comp": op in COMP_OPS, "kind": g["kind"], "width": g["width"], "weight": g["weight"]}
                           for g in self.genes for op, mk in g["ops"]]
         self._by_id = {s["id"]: s for s in self.sites}
 
